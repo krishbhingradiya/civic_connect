@@ -17,9 +17,11 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function MunicipalityUniversitiesPage() {
   const navigate = useNavigate();
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'universities' | 'proposals' | 'active_projects' | 'completed_projects'>('universities');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +83,7 @@ export default function MunicipalityUniversitiesPage() {
         loadUniversityData();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setReviewLoading(false);
     }

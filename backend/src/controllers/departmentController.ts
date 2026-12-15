@@ -6,37 +6,61 @@ import { User } from '../models/User';
 import { Complaint } from '../models/Complaint';
 import { Ward } from '../models/Ward';
 import { logAuditAction } from '../middleware/audit';
+import { getReferenceData, invalidateReferenceCache } from '../utils/refCache';
 
 export async function getDepartments(_req: Request, res: Response) {
   try {
-    const departments = await Department.find().sort({ name: 1 }).lean();
-
-    // Aggregate worker counts and complaint counts per department
-    const [workerCounts, activeComplaintCounts, resolvedComplaintCounts] = await Promise.all([
+    // Run department fetch, worker count aggregation, and 1 combined complaint aggregation in parallel
+    const [refs, workerCounts, complaintStats] = await Promise.all([
+      getReferenceData(),
       User.aggregate([
         { $match: { role: { $in: ['field_officer', 'department_officer'] }, isActive: true } },
         { $group: { _id: '$departmentId', count: { $sum: 1 } } },
       ]),
       Complaint.aggregate([
-        { $match: { status: { $in: ['submitted', 'routed', 'assigned', 'in_progress', 'resolution_submitted'] } } },
-        { $group: { _id: '$departmentId', count: { $sum: 1 } } },
-      ]),
-      Complaint.aggregate([
-        { $match: { status: { $in: ['resolved', 'closed'] } } },
-        { $group: { _id: '$departmentId', count: { $sum: 1 } } },
+        {
+          $match: {
+            status: {
+              $in: ['submitted', 'routed', 'assigned', 'in_progress', 'resolution_submitted', 'resolved', 'closed'],
+            },
+          },
+        },
+        {
+          $group: {
+            _id: '$departmentId',
+            activeCount: {
+              $sum: {
+                $cond: [
+                  { $in: ['$status', ['submitted', 'routed', 'assigned', 'in_progress', 'resolution_submitted']] },
+                  1,
+                  0,
+                ],
+              },
+            },
+            resolvedCount: {
+              $sum: {
+                $cond: [{ $in: ['$status', ['resolved', 'closed']] }, 1, 0],
+              },
+            },
+          },
+        },
       ]),
     ]);
 
     const workerMap = new Map(workerCounts.map((w) => [w._id?.toString(), w.count]));
-    const activeCompMap = new Map(activeComplaintCounts.map((c) => [c._id?.toString(), c.count]));
-    const resolvedCompMap = new Map(resolvedComplaintCounts.map((c) => [c._id?.toString(), c.count]));
+    const compStatsMap = new Map(
+      complaintStats.map((c) => [c._id?.toString(), { active: c.activeCount, resolved: c.resolvedCount }])
+    );
 
-    const enriched = departments.map((d) => ({
-      ...d,
-      workerCount: workerMap.get(d._id.toString()) || 0,
-      activeComplaintsCount: activeCompMap.get(d._id.toString()) || 0,
-      resolvedComplaintsCount: resolvedCompMap.get(d._id.toString()) || 0,
-    }));
+    const enriched = refs.departments.map((d) => {
+      const stats = compStatsMap.get(d._id.toString());
+      return {
+        ...d,
+        workerCount: workerMap.get(d._id.toString()) || 0,
+        activeComplaintsCount: stats?.active || 0,
+        resolvedComplaintsCount: stats?.resolved || 0,
+      };
+    });
 
     res.json({ success: true, data: enriched });
   } catch (error: any) {
@@ -227,6 +251,7 @@ export async function createDepartment(req: Request, res: Response) {
       isActive: active !== undefined ? active : true,
       notificationSettings: { emailAlerts: true, smsAlerts: true, inAppAlerts: true },
     });
+    invalidateReferenceCache();
 
     await logAuditAction({
       req,
@@ -285,6 +310,7 @@ export async function updateDepartment(req: Request, res: Response) {
     }
 
     await dept.save();
+    invalidateReferenceCache();
 
     await logAuditAction({
       req,

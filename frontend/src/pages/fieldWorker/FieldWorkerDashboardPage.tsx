@@ -35,6 +35,7 @@ import { ComplaintPriority, ComplaintStatus, SLAState } from '../../types';
 import { apiClient, getErrorMessage } from '../../api/client';
 import { useSocket } from '../../context/SocketContext';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import CameraCaptureModal from '../../components/common/CameraCaptureModal';
 import { EvidenceRecord } from '../../utils/evidenceValidator';
 
@@ -61,6 +62,7 @@ interface WorkOrderItem {
 export default function FieldWorkerDashboardPage() {
   const { t } = useTranslation();
   const { socket } = useSocket();
+  const toast = useToast();
 
   const [loading, setLoading] = useState(false);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -261,7 +263,7 @@ export default function FieldWorkerDashboardPage() {
         fetchDashboard();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     }
   };
 
@@ -270,7 +272,7 @@ export default function FieldWorkerDashboardPage() {
     if (!resolutionTarget) return;
 
     if (!capturedRecord) {
-      alert('Live device camera photo or video evidence is required before submission.');
+      toast.warning('Live device camera photo or video evidence is required before submission.');
       return;
     }
 
@@ -293,11 +295,12 @@ export default function FieldWorkerDashboardPage() {
         setIsSubmittingResolution(false);
         setResolutionDone(true);
         setActionSuccess(`Resolution proof submitted for ${resolutionTarget.complaintNumber}. Marked as RESOLUTION SUBMITTED.`);
+        toast.success(`Resolution proof submitted for ${resolutionTarget.complaintNumber}.`);
         fetchDashboard();
       }
     } catch (err: any) {
       setIsSubmittingResolution(false);
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     }
   };
 
@@ -384,15 +387,15 @@ export default function FieldWorkerDashboardPage() {
           <div className="flex flex-wrap items-center gap-3">
             <span className="font-semibold text-slate-800 flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-blue-600" />
-              Officer: Er. Rajesh Patel (GOV-FO-PWD-101)
+              Officer: {user?.name || 'Field Worker'} ({user?.badgeNumber || 'N/A'})
             </span>
             <span className="text-slate-300 hidden sm:inline">|</span>
             <span className="text-slate-600">
-              Designation: Senior Executive Engineer (Roads & Infra)
+              Designation: {user?.designation || 'Field Officer'}
             </span>
             <span className="text-slate-300 hidden sm:inline">|</span>
             <span className="text-slate-600">
-              Jurisdiction: Anand Zone HQ-01 (Wards 1 – 14)
+              Jurisdiction: {user?.ward?.name || 'Municipal Jurisdiction'}
             </span>
           </div>
           <div className="font-mono text-[10px] text-slate-500 bg-white px-2 py-0.5 rounded border border-slate-200">

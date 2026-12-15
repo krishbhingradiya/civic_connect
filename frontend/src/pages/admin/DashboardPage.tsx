@@ -35,8 +35,9 @@ import {
   SlidersHorizontal,
   FileText,
 } from 'lucide-react';
-import { apiClient } from '../../api/client';
+import { apiClient, getErrorMessage } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import KPIStatCard from '../../components/common/KPIStatCard';
 import StatusBadge from '../../components/common/StatusBadge';
 import PriorityBadge from '../../components/common/PriorityBadge';
@@ -47,6 +48,7 @@ import { Complaint } from '../../types';
 export default function DashboardPage() {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const toast = useToast();
 
   // If logged in as Field Officer, render dedicated mobile-first field tasks view
   if (user?.role === 'field_officer') {
@@ -54,6 +56,7 @@ export default function DashboardPage() {
   }
 
   const [overview, setOverview] = useState<any | null>(null);
+  const [liveOfficers, setLiveOfficers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [queueFilter, setQueueFilter] = useState<'all' | 'critical' | 'sla' | 'remediation'>('all');
@@ -63,28 +66,6 @@ export default function DashboardPage() {
   const [escalationPriority, setEscalationPriority] = useState('critical');
   const [grievanceState, setGrievanceState] = useState('in_progress');
   const [dispatchNote, setDispatchNote] = useState('');
-
-  // 18 Baseline Field Force Officers for dropdown dispatch
-  const fullRosterOfficers = [
-    { _id: 'fo-pwd-101', name: 'Er. Rajesh Patel', badgeNumber: 'GOV-FO-PWD-101', department: 'Public Works Dept', ward: 'Ward 1' },
-    { _id: 'fo-pwd-102', name: 'Er. Amitav Ganguly', badgeNumber: 'GOV-FO-PWD-102', department: 'Public Works Dept', ward: 'Ward 2' },
-    { _id: 'fo-pwd-103', name: 'Er. Harishanker Tiwari', badgeNumber: 'GOV-FO-PWD-103', department: 'Public Works Dept', ward: 'Ward 9' },
-    { _id: 'fo-swm-201', name: 'Smt. Priya Sharma', badgeNumber: 'GOV-FO-SWM-201', department: 'Solid Waste & Sanitation', ward: 'Ward 8' },
-    { _id: 'fo-swm-202', name: 'Shri Ramesh Soren', badgeNumber: 'GOV-FO-SWM-202', department: 'Solid Waste & Sanitation', ward: 'Ward 15' },
-    { _id: 'fo-swm-203', name: 'Er. Md. Tariq Anwar', badgeNumber: 'GOV-FO-SWM-203', department: 'Solid Waste & Sanitation', ward: 'Ward 4' },
-    { _id: 'fo-ele-301', name: 'Er. Vikramaditya Rao', badgeNumber: 'GOV-FO-ELE-301', department: 'Electrical & Lighting', ward: 'Ward 11' },
-    { _id: 'fo-ele-302', name: 'Shri Sandeep Murmu', badgeNumber: 'GOV-FO-ELE-302', department: 'Electrical & Lighting', ward: 'Ward 19' },
-    { _id: 'fo-ele-303', name: 'Er. Neha Kulkarni', badgeNumber: 'GOV-FO-ELE-303', department: 'Electrical & Lighting', ward: 'Ward 6' },
-    { _id: 'fo-wtr-401', name: 'Er. Alok Ranjan', badgeNumber: 'GOV-FO-WTR-401', department: 'Water Supply Board', ward: 'Ward 14' },
-    { _id: 'fo-wtr-402', name: 'Shri Deepak Mahato', badgeNumber: 'GOV-FO-WTR-402', department: 'Water Supply Board', ward: 'Ward 21' },
-    { _id: 'fo-wtr-403', name: 'Er. Sunita Hembrom', badgeNumber: 'GOV-FO-WTR-403', department: 'Water Supply Board', ward: 'Ward 3' },
-    { _id: 'fo-drn-501', name: 'Er. Arvind Kispotta', badgeNumber: 'GOV-FO-DRN-501', department: 'Urban Drainage & Sewer', ward: 'Ward 1' },
-    { _id: 'fo-drn-502', name: 'Shri Manoj Hansda', badgeNumber: 'GOV-FO-DRN-502', department: 'Urban Drainage & Sewer', ward: 'Ward 17' },
-    { _id: 'fo-drn-503', name: 'Er. Tanmay Chakraborty', badgeNumber: 'GOV-FO-DRN-503', department: 'Urban Drainage & Sewer', ward: 'Ward 13' },
-    { _id: 'fo-env-601', name: 'Er. Gautam Roy', badgeNumber: 'GOV-FO-ENV-601', department: 'Parks & Forestry', ward: 'Ward 7' },
-    { _id: 'fo-env-602', name: 'Smt. Anjali Besra', badgeNumber: 'GOV-FO-ENV-602', department: 'Parks & Forestry', ward: 'Ward 23' },
-    { _id: 'fo-env-603', name: 'Er. Bhupendra Singh', badgeNumber: 'GOV-FO-ENV-603', department: 'Parks & Forestry', ward: 'Ward 10' },
-  ];
 
   const formattedTimestamp = React.useMemo(() => {
     const now = new Date();
@@ -170,7 +151,19 @@ export default function DashboardPage() {
 
   useEffect(() => {
     loadOverview();
+    loadOfficersRoster();
   }, []);
+
+  const loadOfficersRoster = async () => {
+    try {
+      const res = await apiClient.get('/officers');
+      if (res.data?.success && Array.isArray(res.data.data)) {
+        setLiveOfficers(res.data.data);
+      }
+    } catch {
+      // Handled gracefully
+    }
+  };
 
   const loadOverview = async (showNotification: boolean = false) => {
     setLoading(true);
@@ -246,20 +239,47 @@ export default function DashboardPage() {
     setSelectedOfficer('');
   };
 
-  const handleConfirmDispatch = () => {
+  const handleConfirmDispatch = async () => {
+    if (!selectedGrievance || !selectedOfficer) {
+      toast.warning('Please select a persisted field officer before dispatching.');
+      return;
+    }
+
     setIsDispatching(true);
-    setTimeout(() => {
+    try {
+      const res = await apiClient.post(`/officers/${selectedOfficer}/dispatch`, {
+        complaintId: selectedGrievance._id || selectedGrievance.complaintNumber,
+        priority: escalationPriority,
+        notes: dispatchNote,
+      });
+
+      if (res.data?.success) {
+        const msg =
+          res.data.message ||
+          `Work Order persisted and dispatched for ${selectedGrievance.complaintNumber || selectedGrievance._id}.`;
+        setActionSuccess(msg);
+        toast.success(msg);
+        setSelectedGrievance(null);
+        await Promise.all([loadOverview(), loadOfficersRoster()]);
+      }
+    } catch (err: any) {
+      toast.error(getErrorMessage(err));
+    } finally {
       setIsDispatching(false);
-      const officerObj = fullRosterOfficers.find((o) => o._id === selectedOfficer);
-      const officerLabel = officerObj ? `${officerObj.name} (${officerObj.badgeNumber})` : 'On-Site Field Officer';
-      setActionSuccess(`Work Order successfully dispatched for ${selectedGrievance?.complaintNumber || selectedGrievance?._id}. Assigned to ${officerLabel}. Encrypted telemetry alert broadcasted.`);
-      setSelectedGrievance(null);
-    }, 600);
+    }
   };
 
   return (
     <div className="space-y-6">
       {/* Official Government Header Banner with Ashoka Insignia & National Tricolor Ribbon */}
+      {!loading && !overview && (
+        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-amber-950 text-xs flex items-center gap-2">
+          <AlertTriangle size={15} className="text-amber-700 shrink-0" />
+          <span>
+            <strong>Simulated Fallback Telemetry:</strong> Live command overview is unavailable; showing offline baseline estimates.
+          </span>
+        </div>
+      )}
       <div className="bg-white rounded-xl border border-slate-300 shadow-sm overflow-hidden">
         {/* National Tricolor Government Accent Ribbon */}
         <div className="h-1.5 w-full flex">
@@ -798,9 +818,9 @@ export default function DashboardPage() {
                   className="w-full text-xs font-semibold bg-white border border-slate-300 rounded-lg p-2.5 text-slate-800 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                 >
                   <option value="">-- Select Field Officer from Force Roster --</option>
-                  {fullRosterOfficers.map((off) => (
+                  {liveOfficers.map((off) => (
                     <option key={off._id} value={off._id}>
-                      {off.name} (Badge: {off.badgeNumber} | {off.department} | {off.ward})
+                      {off.name} (Badge: {off.badgeNumber} | {off.department?.name || off.department} | {off.ward?.name || off.ward})
                     </option>
                   ))}
                 </select>

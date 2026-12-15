@@ -22,8 +22,10 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function IndustryOrganizationPage() {
+  const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
@@ -743,7 +745,7 @@ export default function IndustryOrganizationPage() {
                 </button>
                 <button
                   onClick={() => {
-                    alert(`Simulating secure download of ${selectedDoc.filename}`);
+                    toast.info(`Preparing secure download for ${selectedDoc.filename}`);
                     setSelectedDoc(null);
                   }}
                   className="px-3.5 py-1.5 bg-[#133054] text-white rounded font-semibold hover:bg-[#0f243e] flex items-center gap-1.5"

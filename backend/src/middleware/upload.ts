@@ -40,7 +40,12 @@ function fileFilter(
     cb(null, true);
   } else {
     metricsRegistry.recordUpload(false);
-    cb(new Error(`Unsupported file format: ${file.mimetype}. Allowed: Images (JPG, PNG, WEBP), Videos (MP4, WEBM, MOV, OGG), and Audio.`));
+    const err: any = new Error(
+      `Unsupported file format: ${file.mimetype}. Allowed: Images (JPG, PNG, WEBP), Videos (MP4, WEBM, MOV, OGG), and Audio.`
+    );
+    err.status = 400;
+    err.code = 'UNSUPPORTED_MEDIA_TYPE';
+    cb(err);
   }
 }
 

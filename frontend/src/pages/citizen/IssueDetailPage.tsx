@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { useSocket } from '../../context/SocketContext';
 import StatusBadge from '../../components/common/StatusBadge';
 import PriorityBadge from '../../components/common/PriorityBadge';
 import SLAIndicator from '../../components/common/SLAIndicator';
@@ -33,6 +34,7 @@ export default function IssueDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { t } = useTranslation();
   const { user } = useAuth();
+  const { socket } = useSocket();
   const navigate = useNavigate();
 
   const [complaint, setComplaint] = useState<Complaint | null>(null);
@@ -47,10 +49,35 @@ export default function IssueDetailPage() {
   const [rating, setRating] = useState<number>(5);
   const [feedbackText, setFeedbackText] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     loadComplaintDetail();
   }, [id]);
+
+  // Real-time Socket.IO subscription for this complaint
+  useEffect(() => {
+    if (!socket || !complaint?._id) return;
+    const targetId = complaint._id;
+
+    const handleRefresh = (payload: any) => {
+      if (!payload || payload.complaintId === targetId || payload.complaintNumber === complaint.complaintNumber) {
+        loadComplaintDetail();
+      }
+    };
+
+    socket.on('complaint:status_changed', handleRefresh);
+    socket.on('complaint:progress_updated', handleRefresh);
+    socket.on('complaint:verification_requested', handleRefresh);
+    socket.on('complaint:reopened', handleRefresh);
+
+    return () => {
+      socket.off('complaint:status_changed', handleRefresh);
+      socket.off('complaint:progress_updated', handleRefresh);
+      socket.off('complaint:verification_requested', handleRefresh);
+      socket.off('complaint:reopened', handleRefresh);
+    };
+  }, [socket, complaint?._id, complaint?.complaintNumber]);
 
   const loadComplaintDetail = async () => {
     if (!id) return;
@@ -72,6 +99,7 @@ export default function IssueDetailPage() {
     if (!newComment.trim() || !complaint) return;
 
     setCommentSubmitting(true);
+    setActionError(null);
     try {
       const res = await apiClient.post(`/complaints/${complaint._id}/comments`, {
         message: newComment.trim(),
@@ -80,8 +108,8 @@ export default function IssueDetailPage() {
         setNewComment('');
         loadComplaintDetail();
       }
-    } catch (e) {
-      alert('Failed to post comment');
+    } catch (err: any) {
+      setActionError(getErrorMessage(err) || t('detailExtra.commentFailed'));
     } finally {
       setCommentSubmitting(false);
     }
@@ -90,6 +118,7 @@ export default function IssueDetailPage() {
   const handleVerifyResolution = async (isVerified: boolean) => {
     if (!complaint) return;
     setIsVerifying(true);
+    setActionError(null);
     try {
       const res = await apiClient.post(`/complaints/${complaint._id}/verify`, {
         isVerified,
@@ -101,7 +130,7 @@ export default function IssueDetailPage() {
         loadComplaintDetail();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      setActionError(getErrorMessage(err) || t('detailExtra.verifyFailed'));
     } finally {
       setIsVerifying(false);
     }
@@ -154,9 +183,24 @@ export default function IssueDetailPage() {
       </div>
 
       {/* Main Official Case Record Card */}
+      {actionError && (
+        <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-red-800 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={15} className="shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="font-bold hover:underline shrink-0 cursor-pointer"
+          >
+            {t('common.dismiss')}
+          </button>
+        </div>
+      )}
       <div className="gov-card p-6 bg-white border border-slate-200 shadow-xs space-y-6">
-        {/* Field Resolution Alert Banner */}
-        {complaint.resolutionEvidence?.photos && complaint.resolutionEvidence.photos.length > 0 && (
+        {/* Canonical Status Banner (Never show Resolved unless status is actually resolved/closed) */}
+        {(complaint.status === 'resolved' || complaint.status === 'closed') && (
           <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-50 via-teal-50 to-green-50 border-2 border-emerald-400 text-xs text-emerald-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
@@ -164,15 +208,55 @@ export default function IssueDetailPage() {
               </div>
               <div>
                 <h4 className="font-extrabold text-sm text-emerald-950">
-                  Field Work Completed & Geotagged Proof Submitted
+                  {t('detailExtra.verifiedResolvedTitle')}
                 </h4>
                 <p className="text-emerald-800 text-[11px] mt-0.5">
-                  Assigned Field Engineer has completed physical remediation on ground and submitted verified live photographic proof.
+                  {t('detailExtra.verifiedResolvedDesc')}
+                  {(complaint as any).resolvedAt && ` ${t('detailExtra.resolvedOnPrefix')} ${new Date((complaint as any).resolvedAt).toLocaleString()}.`}
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-2 self-start sm:self-auto bg-white/90 border border-emerald-300 px-3 py-1.5 rounded-lg text-emerald-900 font-mono text-[11px] font-bold">
-              <span>Status: Resolved</span>
+              <span>{t('detailExtra.statusResolvedPill')}</span>
+            </div>
+          </div>
+        )}
+
+        {(complaint.status === 'resolution_submitted' || complaint.status === 'verification_pending') && (
+          <div className="p-4 rounded-xl bg-gradient-to-r from-purple-50 to-indigo-50 border-2 border-purple-300 text-xs text-purple-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-full bg-purple-600 text-white flex items-center justify-center shrink-0">
+                <Clock size={20} />
+              </div>
+              <div>
+                <h4 className="font-extrabold text-sm text-purple-950">
+                  {t('detailExtra.underVerificationTitle')}
+                </h4>
+                <p className="text-purple-800 text-[11px] mt-0.5">
+                  {t('detailExtra.underVerificationDesc')}
+                </p>
+              </div>
+            </div>
+            <div className="self-start sm:self-auto bg-white/90 border border-purple-300 px-3 py-1.5 rounded-lg text-purple-900 font-mono text-[11px] font-bold">
+              <span>{t('detailExtra.pendingVerificationPill')}</span>
+            </div>
+          </div>
+        )}
+
+        {complaint.status === 'reopened' && (
+          <div className="p-4 rounded-xl bg-red-50 border-2 border-red-300 text-xs text-red-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-full bg-red-600 text-white flex items-center justify-center shrink-0">
+                <RotateCcw size={20} />
+              </div>
+              <div>
+                <h4 className="font-extrabold text-sm text-red-950">
+                  {t('detailExtra.reopenedTitle')}
+                </h4>
+                <p className="text-red-800 text-[11px] mt-0.5">
+                  {(complaint as any).lastRejectionReason || t('detailExtra.reopenedDefaultDesc')}
+                </p>
+              </div>
             </div>
           </div>
         )}
@@ -203,18 +287,46 @@ export default function IssueDetailPage() {
           </div>
           <div>
             <span className="text-[10px] text-slate-400 block uppercase font-bold">{t('common.department')}</span>
-            <strong className="text-slate-900">{complaint.departmentId?.name || 'Public Works'}</strong>
+            <strong className="text-slate-900">{complaint.departmentId?.name || (complaint as any).department || t('detailExtra.awaitingRouting')}</strong>
           </div>
           <div>
             <span className="text-[10px] text-slate-400 block uppercase font-bold">{t('common.ward')}</span>
             <strong className="text-slate-900">
-              {complaint.wardId ? `Ward ${complaint.wardId.wardNumber} (${complaint.wardId.name})` : 'Central'}
+              {complaint.wardId ? `${t('common.wardLabel')} ${complaint.wardId.wardNumber} (${complaint.wardId.name})` : t('detailExtra.centralWard')}
             </strong>
           </div>
           <div>
             <span className="text-[10px] text-slate-400 block uppercase font-bold">{t('admin.tableOfficer')}</span>
             <strong className="text-blue-900">
-              {complaint.assignedOfficerId?.name || 'Inspection Pending'}
+              {complaint.assignedOfficerId?.name || t('detailExtra.assignmentPending')}
+            </strong>
+          </div>
+          <div>
+            <span className="text-[10px] text-slate-400 block uppercase font-bold">{t('detailExtra.submittedDateLabel')}</span>
+            <strong className="text-slate-900">{new Date(complaint.createdAt).toLocaleDateString()}</strong>
+          </div>
+          <div>
+            <span className="text-[10px] text-slate-400 block uppercase font-bold">{t('detailExtra.assignedDateLabel')}</span>
+            <strong className="text-slate-900">
+              {(complaint as any).assignmentHistory?.[0]?.createdAt
+                ? new Date((complaint as any).assignmentHistory[0].createdAt).toLocaleDateString()
+                : t('detailExtra.pendingShort')}
+            </strong>
+          </div>
+          <div>
+            <span className="text-[10px] text-slate-400 block uppercase font-bold">{t('detailExtra.workStartedLabel')}</span>
+            <strong className="text-slate-900">
+              {(complaint as any).workStartedAt
+                ? new Date((complaint as any).workStartedAt).toLocaleDateString()
+                : t('detailExtra.notStarted')}
+            </strong>
+          </div>
+          <div>
+            <span className="text-[10px] text-slate-400 block uppercase font-bold">{t('detailExtra.progressLabel')}</span>
+            <strong className="text-slate-900">
+              {typeof (complaint as any).latestProgressPercent === 'number'
+                ? `${(complaint as any).latestProgressPercent}%`
+                : '0%'}
             </strong>
           </div>
         </div>
@@ -222,9 +334,18 @@ export default function IssueDetailPage() {
         {/* AI Advisory Assessment Callout */}
         {complaint.aiAnalysisId && (
           <div className="bg-blue-50/70 border border-blue-200 p-4 rounded-lg space-y-1.5 text-xs">
-            <div className="flex items-center gap-1.5 text-blue-950 font-bold uppercase tracking-wider text-[11px]">
-              <Sparkles size={14} className="text-amber-500" />
-              <span>{t('report.aiAdvisoryBadge')}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-blue-950 font-bold uppercase tracking-wider text-[11px]">
+              <span className="flex items-center gap-1.5">
+                <Sparkles size={14} className="text-amber-500" />
+                <span>{t('report.aiAdvisoryBadge')}</span>
+              </span>
+              {(complaint.aiAnalysisId as any).provider && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-900">
+                  {(complaint.aiAnalysisId as any).provider === 'fallback'
+                    ? t('detailExtra.ruleBasedFallback')
+                    : `AI: ${String((complaint.aiAnalysisId as any).provider).toUpperCase()}`}
+                </span>
+              )}
             </div>
             <p className="text-slate-700 leading-relaxed">{complaint.aiAnalysisId.summary}</p>
             <p className="text-[10px] text-slate-500 italic">
@@ -255,7 +376,7 @@ export default function IssueDetailPage() {
                 </div>
               ) : (
                 <div className="w-full h-48 rounded-lg bg-slate-100 flex items-center justify-center text-xs text-slate-400 border border-slate-200">
-                  No before photograph uploaded
+                  {t('detailExtra.noBeforePhoto')}
                 </div>
               )}
             </div>
@@ -265,11 +386,11 @@ export default function IssueDetailPage() {
               <span className="text-xs font-bold text-emerald-800 flex items-center justify-between">
                 <span className="flex items-center gap-1">
                   <ShieldCheck size={14} />
-                  <span>{t('detail.evidenceAfter')} (Live Field Proof)</span>
+                  <span>{t('detail.evidenceAfter')} ({t('detailExtra.liveFieldProof')})</span>
                 </span>
                 {complaint.resolutionEvidence?.photos && complaint.resolutionEvidence.photos.length > 0 && (
                   <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-mono font-bold border border-emerald-300">
-                    GEOTAG VERIFIED
+                    {t('detailExtra.geotagVerified')}
                   </span>
                 )}
               </span>
@@ -283,7 +404,7 @@ export default function IssueDetailPage() {
                     />
                     <div className="absolute bottom-2 left-2 bg-emerald-950/80 backdrop-blur-xs text-white text-[10px] font-mono px-2 py-0.5 rounded flex items-center gap-1 font-bold">
                       <Camera size={11} className="text-emerald-400" />
-                      <span>LIVE CAPTURE AUDIT</span>
+                      <span>{t('detailExtra.liveCaptureAudit')}</span>
                     </div>
                   </div>
 
@@ -295,13 +416,13 @@ export default function IssueDetailPage() {
                         <span>
                           {typeof complaint.resolutionEvidence.resolvedBy === 'object' && complaint.resolutionEvidence.resolvedBy?.name
                             ? complaint.resolutionEvidence.resolvedBy.name
-                            : complaint.assignedOfficerId?.name || 'Assigned Field Officer'}
+                            : complaint.assignedOfficerId?.name || t('detailExtra.assignedFieldOfficer')}
                         </span>
                       </span>
                       <span className="text-[10px] font-mono text-slate-500">
                         {complaint.resolutionEvidence.resolvedAt
                           ? new Date(complaint.resolutionEvidence.resolvedAt).toLocaleString()
-                          : 'Remediated & Verified'}
+                          : t('detailExtra.remediatedVerified')}
                       </span>
                     </div>
 
@@ -326,7 +447,7 @@ export default function IssueDetailPage() {
                 </div>
               ) : (
                 <div className="w-full h-48 rounded-lg bg-slate-50 flex items-center justify-center text-xs text-slate-400 border border-dashed border-slate-300">
-                  Remediation proof pending field officer submission
+                  {t('detailExtra.remediationPending')}
                 </div>
               )}
             </div>
@@ -424,14 +545,14 @@ export default function IssueDetailPage() {
                   }`}
                 >
                   <div className="flex items-center justify-between text-[10px] text-slate-500 font-bold">
-                    <span>{comment.author?.name || 'Municipal Officer'}</span>
+                    <span>{comment.authorName || comment.authorId?.name || comment.author?.name || t('detailExtra.defaultUser')}</span>
                     <span>{new Date(comment.createdAt).toLocaleString()}</span>
                   </div>
                   <p className="text-slate-800 leading-relaxed">{comment.message}</p>
                 </div>
               ))
             ) : (
-              <p className="text-xs text-slate-400 italic py-2">No messages in official thread.</p>
+              <p className="text-xs text-slate-400 italic py-2">{t('detailExtra.noComments')}</p>
             )}
           </div>
 

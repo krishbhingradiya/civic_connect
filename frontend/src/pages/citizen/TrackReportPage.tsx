@@ -23,7 +23,7 @@ export default function TrackReportPage() {
 
     try {
       const cleanId = query.trim().toUpperCase();
-      const res = await apiClient.get(`/complaints/${cleanId}`);
+      const res = await apiClient.get(`/complaints/public/${cleanId}`);
       if (res.data.success && res.data.data) {
         setComplaint(res.data.data);
       }

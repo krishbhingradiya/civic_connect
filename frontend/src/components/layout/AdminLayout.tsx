@@ -42,7 +42,9 @@ export default function AdminLayout() {
     { to: '/admin/map', label: 'City GIS Spatial Map', icon: MapPin },
     { to: '/admin/departments', label: 'Municipal Departments', icon: Building2 },
     { to: '/admin/officers', label: 'Field Officer Force Roster', icon: Users },
-    { to: '/admin/credentials', label: 'Credential Management (Apex Control)', icon: KeyRound },
+    ...(user?.role === 'super_admin'
+      ? [{ to: '/admin/credentials', label: 'Credential Management (Apex Control)', icon: KeyRound }]
+      : []),
     { to: '/admin/analytics', label: 'Resolution & SLA Analytics', icon: BarChart3 },
   ];
 
@@ -52,6 +54,12 @@ export default function AdminLayout() {
   };
 
   const adminName = user?.name || 'Municipal Commissioner';
+  const adminInitials = adminName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((n) => n[0]?.toUpperCase() || '')
+    .join('') || 'SA';
 
   return (
     <div className="h-screen flex flex-col bg-[#F1F5F9] overflow-hidden">
@@ -106,7 +114,7 @@ export default function AdminLayout() {
             <div className="mx-2.5 my-2.5 p-3 rounded-xl bg-gradient-to-br from-[#193d6b] to-[#122c4d] border border-[#26538c] shadow-md flex items-start gap-3 shrink-0">
               <div className="relative shrink-0 mt-0.5">
                 <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#0B192C] to-[#1E3E62] ring-2 ring-amber-400/90 flex items-center justify-center text-amber-400 font-black text-sm shadow-xs">
-                  MC
+                  {adminInitials}
                 </div>
                 <span
                   className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-emerald-500 border-2 border-[#122c4d] flex items-center justify-center text-white shadow-xs"
@@ -263,15 +271,22 @@ export default function AdminLayout() {
 
                 <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
                   <div className="w-7.5 h-7.5 rounded-full bg-[#133054] text-amber-400 flex items-center justify-center font-black text-xs ring-2 ring-amber-400/40 shadow-xs">
-                    MC
+                    {adminInitials}
                   </div>
                   <div className="hidden md:block text-left">
                     <span className="text-xs font-black text-slate-900 block leading-tight">
                       {adminName}
                     </span>
-                    <span className="text-[9px] text-red-800 font-black bg-red-50 px-1 py-0.2 rounded border border-red-200 uppercase tracking-wider">
-                      SUPER ADMIN
-                    </span>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[9px] text-red-800 font-black bg-red-50 px-1 py-0.2 rounded border border-red-200 uppercase tracking-wider">
+                        SUPER ADMIN
+                      </span>
+                      {user?.isDemo && (
+                        <span className="text-[9px] text-amber-900 font-black bg-amber-100 px-1 py-0.2 rounded border border-amber-300 uppercase tracking-wider">
+                          DEMO
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>

@@ -1,7 +1,7 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
-import { env } from './env';
+import { env, isAllowedCorsOrigin } from './env';
 import { UserRole } from '../types';
 
 let io: Server | null = null;
@@ -15,7 +15,12 @@ export interface AuthenticatedSocket extends Socket {
 export function initializeSocket(httpServer: HttpServer): Server {
   io = new Server(httpServer, {
     cors: {
-      origin: [env.FRONTEND_URL, 'http://localhost:5173', 'http://localhost:3000'],
+      origin: (origin, callback) => {
+        if (isAllowedCorsOrigin(origin)) {
+          return callback(null, true);
+        }
+        return callback(new Error('Socket origin not allowed by CORS policy'));
+      },
       credentials: true,
       methods: ['GET', 'POST'],
     },

@@ -74,23 +74,23 @@ export default function HomePage() {
   const [mapComplaints, setMapComplaints] = useState<any[]>([]);
   const [activeFaq, setActiveFaq] = useState<number | null>(0);
   const [currentBg, setCurrentBg] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
   const [trackId, setTrackId] = useState('');
 
-  // Background rotation timer (every 6 seconds)
+  // Continuous automatic background rotation every 3 seconds across all 6 images
   useEffect(() => {
-    if (!isPaused) {
-      const timer = setInterval(() => {
-        setCurrentBg((prev) => (prev + 1) % CIVIC_BACKGROUND_IMAGES.length);
-      }, 6000);
-      return () => clearInterval(timer);
-    }
-  }, [isPaused]);
+    const timer = setTimeout(() => {
+      setCurrentBg((prev) => (prev + 1) % CIVIC_BACKGROUND_IMAGES.length);
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [currentBg]);
 
   useEffect(() => {
+    const controller = new AbortController();
     async function loadData() {
       try {
-        const mapRes = await apiClient.get('/map/complaints').catch(() => null);
+        const mapRes = await apiClient
+          .get('/map/complaints?limit=100', { signal: controller.signal })
+          .catch(() => null);
         if (mapRes?.data?.success) {
           setMapComplaints(mapRes.data.data?.features || []);
         }
@@ -99,6 +99,7 @@ export default function HomePage() {
       }
     }
     loadData();
+    return () => controller.abort();
   }, []);
 
   const handleQuickTrack = (e: React.FormEvent) => {
@@ -165,8 +166,6 @@ export default function HomePage() {
       {/* 1. HERO SECTION WITH AUTHENTIC CIVIC BACKGROUND & LEFT CARD */}
       <section
         className="relative min-h-[580px] sm:min-h-[620px] text-white py-12 sm:py-16 px-4 sm:px-6 lg:px-8 shadow-xl overflow-hidden flex items-center bg-[#071a2e]"
-        onMouseEnter={() => setIsPaused(true)}
-        onMouseLeave={() => setIsPaused(false)}
         aria-label="CivicConnect Hero"
       >
         {/* National Tricolor Top Accent Strip */}
@@ -179,15 +178,17 @@ export default function HomePage() {
         {/* Real-Life Photographic Background Rotation */}
         {CIVIC_BACKGROUND_IMAGES.map((item, index) => (
           <div
-            key={index}
-            className={`absolute inset-0 transition-opacity duration-1000 ease-in-out ${
-              index === currentBg ? 'opacity-100 scale-100' : 'opacity-0 scale-105'
+            key={item.src}
+            className={`absolute inset-0 pointer-events-none ${
+              index === currentBg ? 'opacity-100 scale-100 z-[1]' : 'opacity-0 scale-105 z-0'
             }`}
-            style={{ transition: 'opacity 1s ease-in-out, transform 7s ease' }}
+            style={{ transition: 'opacity 0.8s ease-in-out, transform 3s ease-out' }}
           >
             <img
               src={item.src}
               alt={item.alt}
+              loading="eager"
+              decoding="async"
               className="w-full h-full object-cover object-center"
             />
           </div>

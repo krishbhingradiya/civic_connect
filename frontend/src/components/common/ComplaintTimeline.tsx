@@ -18,37 +18,40 @@ interface ComplaintTimelineProps {
     _id: string;
     fromStatus: ComplaintStatus | null;
     toStatus: ComplaintStatus;
-    changedBy: {
-      _id: string;
-      name: string;
-      role: string;
+    changedBy?: {
+      _id?: string;
+      name?: string;
+      role?: string;
     };
     note?: string;
+    milestone?: string;
+    progressPercent?: number;
     evidencePhoto?: string;
     createdAt: string;
   }>;
 }
 
-const LIFECYCLE_STEPS: Array<{ key: ComplaintStatus; label: string; icon: any }> = [
-  { key: 'submitted', label: 'status.submitted', icon: Send },
-  { key: 'acknowledged', label: 'status.acknowledged', icon: Clock },
-  { key: 'assigned', label: 'status.assigned', icon: UserCheck },
-  { key: 'in_progress', label: 'status.in_progress', icon: Wrench },
-  { key: 'verification_pending', label: 'status.verification_pending', icon: FileCheck2 },
-  { key: 'resolved', label: 'status.resolved', icon: CheckCircle2 },
+const LIFECYCLE_STEPS: Array<{ key: string; label: string; fallback: string; icon: any }> = [
+  { key: 'submitted', label: 'status.submitted', fallback: 'Submitted', icon: Send },
+  { key: 'routed', label: 'status.routed', fallback: 'Department Assigned', icon: Clock },
+  { key: 'assigned', label: 'status.assigned', fallback: 'Worker Assigned', icon: UserCheck },
+  { key: 'in_progress', label: 'status.in_progress', fallback: 'In Progress', icon: Wrench },
+  { key: 'resolution_submitted', label: 'status.resolution_submitted', fallback: 'Resolution Submitted', icon: FileCheck2 },
+  { key: 'verification_pending', label: 'status.verification_pending', fallback: 'Under Verification', icon: AlertCircle },
+  { key: 'resolved', label: 'status.resolved', fallback: 'Resolved', icon: CheckCircle2 },
 ];
 
 export default function ComplaintTimeline({ status, statusHistory = [] }: ComplaintTimelineProps) {
   const { t } = useTranslation();
 
   const getStepIndex = (st: ComplaintStatus): number => {
-    if (st === 'submitted') return 0;
-    if (st === 'acknowledged') return 1;
-    if (st === 'routed' || st === 'assigned') return 2;
-    if (st === 'in_progress') return 3;
-    if (st === 'resolution_submitted' || st === 'verification_pending') return 4;
-    if (st === 'resolved' || st === 'closed') return 5;
-    if (st === 'reopened') return 3; // back to in_progress stage
+    if (st === 'submitted' || st === 'needs_manual_classification') return 0;
+    if (st === 'acknowledged' || st === 'validated' || st === 'routed') return 1;
+    if (st === 'assigned') return 2;
+    if (st === 'in_progress' || st === 'reopened') return 3;
+    if (st === 'resolution_submitted') return 4;
+    if (st === 'verification_pending') return 5;
+    if (st === 'resolved' || st === 'closed') return 6;
     return 0;
   };
 
@@ -95,7 +98,7 @@ export default function ComplaintTimeline({ status, statusHistory = [] }: Compla
                   isDone ? 'text-blue-950 font-bold' : 'text-slate-400'
                 }`}
               >
-                {t(step.label)}
+                {t(step.label, { defaultValue: step.fallback })}
               </span>
             </div>
           );
@@ -106,18 +109,23 @@ export default function ComplaintTimeline({ status, statusHistory = [] }: Compla
       {statusHistory.length > 0 && (
         <div className="mt-6 border-t border-slate-100 pt-4 space-y-3">
           <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-            Official Progression Log
+            {t('detailExtra.progressionLog')}
           </h4>
           <div className="divide-y divide-slate-100 text-xs">
             {statusHistory.map((item) => (
               <div key={item._id} className="py-2.5 flex items-start justify-between gap-3">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-bold text-slate-900 capitalize">
-                      {t(`status.${item.toStatus}`)}
+                      {item.milestone || t(`status.${item.toStatus}`, { defaultValue: item.toStatus.replace(/_/g, ' ') })}
                     </span>
+                    {typeof item.progressPercent === 'number' && (
+                      <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
+                        {item.progressPercent}%
+                      </span>
+                    )}
                     <span className="text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                      by {item.changedBy?.name || 'System Desk'} ({item.changedBy?.role?.replace('_', ' ') || 'Staff'})
+                      {t('detailExtra.changedByPrefix')} {item.changedBy?.name || t('detailExtra.systemActor')} ({item.changedBy?.role ? t(`roles.${item.changedBy.role}`, { defaultValue: item.changedBy.role.replace(/_/g, ' ') }) : t('detailExtra.staffActor')})
                     </span>
                   </div>
                   {item.note && <p className="text-slate-600 mt-0.5 text-xs">{item.note}</p>}

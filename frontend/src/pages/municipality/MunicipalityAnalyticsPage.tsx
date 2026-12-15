@@ -61,68 +61,90 @@ export default function MunicipalityAnalyticsPage() {
   }, []);
 
   const topMetrics = analytics?.topMetrics || {
-    issuesResolved: 97,
-    areasImproved: '14 Wards (28 Localities)',
-    citizensBenefited: '1,42,500 Verified Residents',
-    projectOutcomes: '18 Deployed Civic Innovations',
+    issuesResolved: 0,
+    areasImproved: '0 Wards Active',
+    citizensBenefited: '0 Active Reports',
+    projectOutcomes: '0 Active Deployments',
   };
 
   const challengeStats = analytics?.challengeAnalytics || {
-    totalChallenges: 245,
-    verifiedChallenges: 184,
-    projectsCreated: 26,
-    issuesResolved: 97,
-    resolutionRate: '78.4%',
-    averageResolutionTime: '4.2 Days',
+    totalChallenges: 0,
+    verifiedChallenges: 0,
+    projectsCreated: 0,
+    issuesResolved: 0,
+    resolutionRate: '0%',
+    averageResolutionTime: 'N/A',
   };
 
-  // Enriched Category data with reported and resolved numbers
-  const categoryChartData = [
-    { category: 'Water & Sanitation', shortName: 'Water', reported: 68, resolved: 52, percentage: 28, rate: 76.5 },
-    { category: 'Roads & Infrastructure', shortName: 'Roads', reported: 54, resolved: 38, percentage: 22, rate: 70.3 },
-    { category: 'Solid Waste Management', shortName: 'Waste', reported: 46, resolved: 36, percentage: 19, rate: 78.2 },
-    { category: 'Street Lighting', shortName: 'Lighting', reported: 32, resolved: 28, percentage: 13, rate: 87.5 },
-    { category: 'Drainage & Stormwater', shortName: 'Drainage', reported: 25, resolved: 17, percentage: 10, rate: 68.0 },
-    { category: 'Environment & Parks', shortName: 'Environment', reported: 12, resolved: 9, percentage: 5, rate: 75.0 },
-    { category: 'Public Health', shortName: 'Health', reported: 8, resolved: 6, percentage: 3, rate: 75.0 },
-  ];
+  const categoryChartData: Array<{
+    category: string;
+    shortName: string;
+    reported: number;
+    resolved: number;
+    percentage: number;
+    rate: number;
+  }> = Array.isArray(analytics?.categoryDistribution)
+    ? analytics.categoryDistribution.map((c: any) => ({
+        category: c.category,
+        shortName: c.shortName || String(c.category || '').split(' ')[0] || 'Other',
+        reported: c.reported ?? c.count ?? 0,
+        resolved: c.resolved ?? 0,
+        percentage: c.percentage ?? 0,
+        rate: c.rate ?? 0,
+      }))
+    : [];
 
-  // Enriched Priority data with SLA targets and distinct colors
-  const priorityChartData = [
-    { name: 'Critical Priority', value: 28, percentage: 11, color: '#DC2626', sla: '< 24 Hours', urgency: 'Immediate Emergency Response' },
-    { name: 'High Priority', value: 96, percentage: 39, color: '#EA580C', sla: '< 48 Hours', urgency: 'Public Health & Safety Hazard' },
-    { name: 'Medium Priority', value: 88, percentage: 36, color: '#2563EB', sla: '< 5 Days', urgency: 'Civic Infrastructure Repair' },
-    { name: 'Low Priority', value: 33, percentage: 14, color: '#64748B', sla: '< 10 Days', urgency: 'Routine Maintenance Schedule' },
-  ];
+  const priorityColors: Record<string, { color: string; sla: string; urgency: string }> = {
+    Critical: { color: '#DC2626', sla: '< 24 Hours', urgency: 'Immediate Emergency Response' },
+    High: { color: '#EA580C', sla: '< 48 Hours', urgency: 'Public Health & Safety Hazard' },
+    Medium: { color: '#2563EB', sla: '< 5 Days', urgency: 'Civic Infrastructure Repair' },
+    Low: { color: '#64748B', sla: '< 10 Days', urgency: 'Routine Maintenance Schedule' },
+  };
 
-  // Ward Resolution Performance Data (14 Wards)
-  const wardComparisonData = [
-    { ward: 'W-01', name: 'Ward 1', total: 24, resolved: 19, rate: 79 },
-    { ward: 'W-02', name: 'Ward 2', total: 22, resolved: 18, rate: 81 },
-    { ward: 'W-03', name: 'Ward 3', total: 26, resolved: 21, rate: 80 },
-    { ward: 'W-04', name: 'Ward 4', total: 28, resolved: 20, rate: 71 },
-    { ward: 'W-05', name: 'Ward 5', total: 25, resolved: 22, rate: 88 },
-    { ward: 'W-06', name: 'Ward 6', total: 18, resolved: 15, rate: 83 },
-    { ward: 'W-07', name: 'Ward 7', total: 21, resolved: 16, rate: 76 },
-    { ward: 'W-08', name: 'Ward 8', total: 27, resolved: 20, rate: 74 },
-    { ward: 'W-09', name: 'Ward 9', total: 19, resolved: 16, rate: 84 },
-    { ward: 'W-10', name: 'Ward 10', total: 23, resolved: 19, rate: 82 },
-    { ward: 'W-11', name: 'Ward 11', total: 17, resolved: 14, rate: 82 },
-    { ward: 'W-12', name: 'Ward 12', total: 29, resolved: 21, rate: 72 },
-    { ward: 'W-13', name: 'Ward 13', total: 16, resolved: 13, rate: 81 },
-    { ward: 'W-14', name: 'Ward 14', total: 20, resolved: 17, rate: 85 },
-  ];
+  const priorityChartData: Array<{
+    name: string;
+    value: number;
+    percentage: number;
+    color: string;
+    sla: string;
+    urgency: string;
+  }> = Array.isArray(analytics?.priorityDistribution)
+    ? analytics.priorityDistribution.map((p: any) => {
+        const meta = priorityColors[p.priority] || priorityColors.Medium;
+        return {
+          name: `${p.priority} Priority`,
+          value: p.count ?? 0,
+          percentage: p.percentage ?? 0,
+          color: meta.color,
+          sla: meta.sla,
+          urgency: meta.urgency,
+        };
+      })
+    : [];
 
-  // Weekly Inflow vs Resolution Trend
-  const weeklyTrends = [
-    { day: 'Mon', submitted: 38, resolved: 34 },
-    { day: 'Tue', submitted: 42, resolved: 39 },
-    { day: 'Wed', submitted: 35, resolved: 37 },
-    { day: 'Thu', submitted: 48, resolved: 44 },
-    { day: 'Fri', submitted: 52, resolved: 49 },
-    { day: 'Sat', submitted: 20, resolved: 24 },
-    { day: 'Sun', submitted: 10, resolved: 18 },
-  ];
+  const wardComparisonData: Array<{
+    ward: string;
+    name: string;
+    total: number;
+    resolved: number;
+    rate: number;
+  }> = Array.isArray(analytics?.wardWiseAnalytics)
+    ? analytics.wardWiseAnalytics.map((w: any, idx: number) => ({
+        ward: w.shortWard || `W-${String(idx + 1).padStart(2, '0')}`,
+        name: w.ward,
+        total: w.total ?? 0,
+        resolved: w.resolved ?? 0,
+        rate: typeof w.resolutionRate === 'number'
+          ? w.resolutionRate
+          : parseInt(String(w.resolutionRate || '0').replace('%', ''), 10) || 0,
+      }))
+    : [];
+
+  const weeklyTrends: Array<{ day: string; submitted: number; resolved: number }> = Array.isArray(
+    analytics?.weeklyTrends
+  )
+    ? analytics.weeklyTrends
+    : [];
 
   const projectOutcomes = analytics?.projectOutcomes || {};
 
@@ -576,16 +598,16 @@ export default function MunicipalityAnalyticsPage() {
               <span className="font-extrabold text-blue-950 uppercase tracking-wide text-[10px] block">
                 Physical Infrastructure
               </span>
-              <p className="text-slate-800 font-bold">{projectOutcomes.infrastructureImproved || '46 km Road Network & 12 km Drainage Trunk'}</p>
-              <p className="text-[10px] text-slate-500">Cold polymer asphalt & outfall flow redirection.</p>
+              <p className="text-slate-800 font-bold">{projectOutcomes.infrastructureImproved || 'Live complaint infrastructure metrics active'}</p>
+              <p className="text-[10px] text-slate-500">Tracked via municipal resolution records.</p>
             </div>
 
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
               <span className="font-extrabold text-blue-950 uppercase tracking-wide text-[10px] block">
                 Municipal Services Modernized
               </span>
-              <p className="text-slate-800 font-bold">{projectOutcomes.servicesImproved || '24x7 Smart Streetlighting & APMC Automated Compacting'}</p>
-              <p className="text-[10px] text-slate-500">Automated LoRaWAN and edge AI compactor telemetry.</p>
+              <p className="text-slate-800 font-bold">{projectOutcomes.servicesImproved || 'Municipal ward resolution tracking active'}</p>
+              <p className="text-[10px] text-slate-500">Real-time SLA & department dispatch telemetry.</p>
             </div>
 
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
@@ -593,16 +615,16 @@ export default function MunicipalityAnalyticsPage() {
                 <Leaf size={11} className="text-emerald-600" />
                 <span>Environmental Outcomes</span>
               </span>
-              <p className="text-emerald-900 font-bold">{projectOutcomes.environmentalOutcomes || '420 MT Landfill Bio-Waste Diverted'}</p>
-              <p className="text-[10px] text-slate-500">Anaerobic methane diversion at Ganesh Chokdi yard.</p>
+              <p className="text-emerald-900 font-bold">{projectOutcomes.environmentalOutcomes || 'Verified environmental resolution logs'}</p>
+              <p className="text-[10px] text-slate-500">Updated as sanitation and drainage tasks resolve.</p>
             </div>
 
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
               <span className="font-extrabold text-purple-950 uppercase tracking-wide text-[10px] block">
-                Public Capital Savings
+                Resolution Lifecycle Performance
               </span>
-              <p className="text-purple-900 font-bold">{projectOutcomes.costSavings || '₹34,50,000 Saved via In-house HEI Innovation'}</p>
-              <p className="text-[10px] text-slate-500">{projectOutcomes.timeSavings || 'Incident lifecycle shortened by 38%'}</p>
+              <p className="text-purple-900 font-bold">{projectOutcomes.costSavings || 'Live database resolution efficiency tracking'}</p>
+              <p className="text-[10px] text-slate-500">{projectOutcomes.timeSavings || `Average resolution time: ${challengeStats.averageResolutionTime}`}</p>
             </div>
           </div>
         </div>

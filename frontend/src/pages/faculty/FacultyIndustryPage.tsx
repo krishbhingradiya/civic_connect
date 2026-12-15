@@ -17,8 +17,10 @@ import {
   Percent,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function FacultyIndustryPage() {
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'recommended' | 'requests' | 'active' | 'completed'>('recommended');
   const [recommendedPartners, setRecommendedPartners] = useState<any[]>([]);
   const [collaborationRequests, setCollaborationRequests] = useState<any[]>([]);
@@ -89,7 +91,7 @@ export default function FacultyIndustryPage() {
         loadIndustryData();
       }
     } catch (err) {
-      alert('Failed to send collaboration request');
+      toast.error('Failed to send collaboration request');
     } finally {
       setSendingRequest(false);
     }

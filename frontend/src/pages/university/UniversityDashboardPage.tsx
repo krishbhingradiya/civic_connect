@@ -35,6 +35,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../api/client';
 import KPIStatCard from '../../components/common/KPIStatCard';
 import PriorityBadge from '../../components/common/PriorityBadge';
@@ -44,6 +45,7 @@ import SLAIndicator from '../../components/common/SLAIndicator';
 export default function UniversityDashboardPage() {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const toast = useToast();
 
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
@@ -238,7 +240,7 @@ export default function UniversityDashboardPage() {
   const handleSubmitProof = (e: React.FormEvent) => {
     e.preventDefault();
     if (!resolutionRemarks.trim() && resolutionFiles.length === 0) {
-      alert('Please attach a field photograph or provide remediation details.');
+      toast.warning('Please attach a field photograph or provide remediation details.');
       return;
     }
 

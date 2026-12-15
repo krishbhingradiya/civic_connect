@@ -130,3 +130,47 @@
 .animate-continuous-ticker:hover {
   animation-play-state: paused;
 }
+
+/* Attractive OTP & Celebration Animations */
+@keyframes otp-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-7px); }
+  40% { transform: translateX(7px); }
+  60% { transform: translateX(-5px); }
+  80% { transform: translateX(5px); }
+}
+
+.animate-otp-shake {
+  animation: otp-shake 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes emoji-pop {
+  0% { transform: scale(0.35) rotate(-14deg); opacity: 0; }
+  55% { transform: scale(1.18) rotate(6deg); opacity: 1; }
+  80% { transform: scale(0.95) rotate(-3deg); }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+}
+
+.animate-emoji-pop {
+  animation: emoji-pop 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes confetti-float {
+  0% { transform: translateY(14px) scale(0.6) rotate(-10deg); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translateY(-22px) scale(1.1) rotate(12deg); opacity: 0; }
+}
+
+.animate-confetti-float {
+  animation: confetti-float 1.8s ease-out infinite;
+}
+
+@keyframes digit-pop {
+  0% { transform: scale(0.86); }
+  60% { transform: scale(1.08); }
+  100% { transform: scale(1); }
+}
+
+.animate-digit-pop {
+  animation: digit-pop 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}

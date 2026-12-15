@@ -12,8 +12,10 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function UniversityProposalsPage() {
+  const toast = useToast();
   const [proposals, setProposals] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -73,7 +75,7 @@ export default function UniversityProposalsPage() {
         loadProposals();
       }
     } catch (err: any) {
-      alert('Failed to submit proposal');
+      toast.error('Failed to submit proposal');
     }
   };
 

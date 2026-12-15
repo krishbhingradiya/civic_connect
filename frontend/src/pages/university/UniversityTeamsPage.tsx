@@ -13,8 +13,10 @@ import {
   Award,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function UniversityTeamsPage() {
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'teams' | 'faculty' | 'students'>('teams');
   const [loading, setLoading] = useState(true);
   const [teams, setTeams] = useState<any[]>([]);
@@ -69,7 +71,7 @@ export default function UniversityTeamsPage() {
         loadTeams();
       }
     } catch (err: any) {
-      alert('Failed to create team');
+      toast.error('Failed to create team');
     }
   };
 

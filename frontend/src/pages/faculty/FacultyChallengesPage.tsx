@@ -23,10 +23,12 @@ import {
   Filter,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 import KPIStatCard from '../../components/common/KPIStatCard';
 
 export default function FacultyChallengesPage() {
   const navigate = useNavigate();
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'all' | 'accepted' | 'under_review' | 'assigned'>('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -65,7 +67,7 @@ export default function FacultyChallengesPage() {
         }
       }
     } catch (err) {
-      alert('Failed to accept mentorship.');
+      toast.error('Failed to accept mentorship.');
     }
   };
 

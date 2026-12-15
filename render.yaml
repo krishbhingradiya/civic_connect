@@ -1,0 +1,68 @@
+# CitySync Render Blueprint (Backend API + Socket.IO)
+# Frontend is deployed separately on Vercel using root directory `frontend` (see frontend/vercel.json).
+services:
+  - type: web
+    name: citysync-backend
+    runtime: node
+    region: singapore
+    plan: starter
+    rootDir: backend
+    buildCommand: npm ci && npm run build
+    preDeployCommand: npm run sync-indexes
+    startCommand: npm start
+    healthCheckPath: /ready
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "5001"
+      - key: AI_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_VISION_MODEL
+        value: qwen/qwen3.8-27b
+      - key: GROQ_TRANSCRIPTION_MODEL
+        value: whisper-large-v3
+      - key: AI_FALLBACK_ENABLED
+        value: "true"
+      - key: AI_TIMEOUT_MS
+        value: "30000"
+      - key: AI_MAX_RETRIES
+        value: "2"
+      - key: STORAGE_PROVIDER
+        value: cloudinary
+      - key: ENABLE_DEMO_DATA
+        value: "false"
+      - key: EMAIL_PROVIDER
+        value: auto
+      - key: EMAIL_DEV_MOCK
+        value: "false"
+      - key: SLA_MONITOR_ENABLED
+        value: "true"
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false

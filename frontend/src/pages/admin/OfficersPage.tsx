@@ -23,11 +23,15 @@ import {
   Plus,
   Shield,
 } from 'lucide-react';
-import { apiClient } from '../../api/client';
+import { apiClient, getErrorMessage } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function OfficersPage() {
   const { t } = useTranslation();
+  const toast = useToast();
   const [officers, setOfficers] = useState<any[]>([]);
+  const [openComplaints, setOpenComplaints] = useState<any[]>([]);
+  const [isFallbackRoster, setIsFallbackRoster] = useState(false);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedDept, setSelectedDept] = useState('All');
@@ -37,9 +41,10 @@ export default function OfficersPage() {
   // Modals
   const [dispatchOfficer, setDispatchOfficer] = useState<any | null>(null);
   const [dossierOfficer, setDossierOfficer] = useState<any | null>(null);
+  const [selectedComplaintId, setSelectedComplaintId] = useState('');
   const [workOrderTitle, setWorkOrderTitle] = useState('Immediate Pothole Asphalt Compaction Inspection');
   const [workOrderPriority, setWorkOrderPriority] = useState('Critical');
-  const [workOrderWard, setWorkOrderWard] = useState('Ward 14 (Sakchi)');
+  const [workOrderWard, setWorkOrderWard] = useState('Ward 1 (Navrangpura)');
   const [workOrderNotes, setWorkOrderNotes] = useState('Safety barricades and photographic proof mandatory prior to clearing road.');
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [dispatching, setDispatching] = useState(false);
@@ -339,60 +344,84 @@ export default function OfficersPage() {
 
   useEffect(() => {
     loadOfficers();
+    loadOpenComplaints();
   }, []);
+
+  const loadOpenComplaints = async () => {
+    try {
+      const res = await apiClient.get('/complaints?limit=50');
+      if (res.data?.success && Array.isArray(res.data.data)) {
+        const active = res.data.data.filter(
+          (c: any) => !['resolved', 'closed', 'rejected'].includes((c.status || '').toLowerCase())
+        );
+        setOpenComplaints(active);
+      }
+    } catch {
+      setOpenComplaints([]);
+    }
+  };
 
   const loadOfficers = async () => {
     setLoading(true);
     try {
       const res = await apiClient.get('/officers');
-      if (res.data.success && res.data.data && res.data.data.length > 0) {
-        // If API returned officers, merge with baseline so full 18 are always present
-        const apiList = res.data.data;
-        const merged = fullRosterOfficers.map((fallback, idx) => {
-          const apiMatch = apiList.find((a: any) => a.email === fallback.email || a._id === fallback._id) || apiList[idx % apiList.length];
-          return {
-            ...fallback,
-            ...apiMatch,
-            name: apiMatch?.name || fallback.name,
-            phone: apiMatch?.phone || fallback.phone,
-            designation: apiMatch?.designation || fallback.designation,
-            badgeNumber: apiMatch?.badgeNumber || fallback.badgeNumber,
-            gpsStatus: fallback.gpsStatus,
-            activeOrders: apiMatch?.activeTasks !== undefined ? apiMatch.activeTasks : fallback.activeOrders,
-            resolvedThisMonth: fallback.resolvedThisMonth,
-            onTimeRate: fallback.onTimeRate,
-            status: fallback.status,
-            department: apiMatch?.departmentId || fallback.department,
-            ward: apiMatch?.wardId || fallback.ward,
-          };
-        });
-        setOfficers(merged);
+      if (res.data.success && Array.isArray(res.data.data) && res.data.data.length > 0) {
+        const persistedOfficers = res.data.data.map((a: any) => ({
+          ...a,
+          activeOrders: a.activeTasks ?? a.activeOrders ?? 0,
+          department: a.departmentId || a.department,
+          ward: a.wardId || a.ward,
+          isPersisted: Boolean(a.isPersisted ?? true),
+        }));
+        setOfficers(persistedOfficers);
+        setIsFallbackRoster(false);
       } else {
-        setOfficers(fullRosterOfficers);
+        setOfficers(fullRosterOfficers.map((o) => ({ ...o, isPersisted: false })));
+        setIsFallbackRoster(true);
       }
-    } catch (e) {
-      setOfficers(fullRosterOfficers);
+    } catch (e: any) {
+      toast.warning('Unable to reach live officer roster API. Showing read-only offline preview.');
+      setOfficers(fullRosterOfficers.map((o) => ({ ...o, isPersisted: false })));
+      setIsFallbackRoster(true);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleDispatchSubmit = (e: React.FormEvent) => {
+  const handleDispatchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dispatchOfficer) return;
+    if (!dispatchOfficer.isPersisted) {
+      toast.error('Cannot dispatch work orders to an offline simulated preview officer.');
+      return;
+    }
+
     setDispatching(true);
-    setTimeout(() => {
-      // Optimistically update officer active orders
-      setOfficers((prev) =>
-        prev.map((o) =>
-          o._id === dispatchOfficer._id ? { ...o, activeOrders: (o.activeOrders || 0) + 1, status: 'In Field Remediation' } : o
-        )
-      );
-      setActionSuccess(`Official Work Order successfully transmitted to ${dispatchOfficer.name} (${dispatchOfficer.badgeNumber}) via encrypted radio/SMS dispatch.`);
+    try {
+      const res = await apiClient.post(`/officers/${dispatchOfficer._id}/dispatch`, {
+        complaintId: selectedComplaintId || undefined,
+        title: workOrderTitle.trim(),
+        priority: workOrderPriority,
+        ward: workOrderWard.trim(),
+        notes: workOrderNotes.trim(),
+      });
+
+      if (res.data?.success) {
+        const msg =
+          res.data.message ||
+          `Work Order persisted and dispatched to ${dispatchOfficer.name} (${dispatchOfficer.badgeNumber}).`;
+        setActionSuccess(msg);
+        toast.success(msg);
+        setDispatchOfficer(null);
+        setSelectedComplaintId('');
+        await Promise.all([loadOfficers(), loadOpenComplaints()]);
+        setTimeout(() => setActionSuccess(null), 6000);
+      }
+    } catch (err: any) {
+      toast.error(getErrorMessage(err));
+    } finally {
       setDispatching(false);
-      setDispatchOfficer(null);
-      setTimeout(() => setActionSuccess(null), 5000);
-    }, 600);
+    }
   };
 
   const filteredOfficers = officers.filter((o) => {
@@ -466,6 +495,15 @@ export default function OfficersPage() {
           </div>
         </div>
       </div>
+
+      {isFallbackRoster && (
+        <div className="p-3 bg-amber-50 border border-amber-300 text-amber-950 text-xs rounded-xl flex items-center gap-2">
+          <AlertCircle size={16} className="text-amber-700 shrink-0" />
+          <span>
+            <strong>Simulated Preview Mode:</strong> Live officer telemetry could not be reached. Preview roster rows are read-only until backend connectivity is restored.
+          </span>
+        </div>
+      )}
 
       {actionSuccess && (
         <div className="p-2.5 bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs rounded-xl flex items-center justify-between shadow-xs">
@@ -890,6 +928,32 @@ export default function OfficersPage() {
                   <span className="text-slate-500 font-semibold">Active GPS Location:</span>
                   <span className="font-mono text-emerald-800 font-bold">{dispatchOfficer.gpsStatus}</span>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[10.5px] font-extrabold text-slate-700 uppercase mb-1">
+                  Assign Existing Grievance (Optional — leave blank to log a new work order)
+                </label>
+                <select
+                  value={selectedComplaintId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSelectedComplaintId(val);
+                    const picked = openComplaints.find((c) => c._id === val || c.complaintNumber === val);
+                    if (picked) {
+                      setWorkOrderTitle(picked.title);
+                      setWorkOrderWard(picked.wardId?.name || picked.location?.address || workOrderWard);
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#133054] bg-white font-medium"
+                >
+                  <option value="">-- Create New Command Work Order --</option>
+                  {openComplaints.map((c) => (
+                    <option key={c._id} value={c._id}>
+                      {c.complaintNumber} • {c.title?.slice(0, 60)} ({c.status})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>

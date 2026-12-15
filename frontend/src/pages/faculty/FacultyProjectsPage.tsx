@@ -21,6 +21,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 const LIFECYCLE_STAGES = [
   'Challenge Accepted',
@@ -36,6 +37,7 @@ const LIFECYCLE_STAGES = [
 
 export default function FacultyProjectsPage() {
   const navigate = useNavigate();
+  const toast = useToast();
   const [projects, setProjects] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedProject, setSelectedProject] = useState<any | null>(null);
@@ -138,7 +140,7 @@ export default function FacultyProjectsPage() {
         setIsEditingProposal(false);
       }
     } catch (err) {
-      alert('Failed to save proposal');
+      toast.error('Failed to save proposal');
     } finally {
       setSavingProposal(false);
     }

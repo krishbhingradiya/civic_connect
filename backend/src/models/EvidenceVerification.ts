@@ -16,7 +16,7 @@ export interface IEvidenceVerification extends Document {
   confidence: number; // 0.0 - 1.0
   recommendedAction: 'ACCEPT' | 'REVIEW' | 'FLAG';
 
-  // AI Visual & Forensic Signals (Gemini)
+  // AI Visual & Forensic Signals (Groq Vision)
   aiVisual: {
     authenticityStatus: AuthenticityStatus;
     syntheticProbability: number; // 0.0 - 1.0
@@ -137,7 +137,7 @@ const evidenceVerificationSchema = new Schema<IEvidenceVerification>(
       syntheticIndicators: { type: [String], default: [] },
       visualRealismScore: { type: Number, default: 90 },
       reasoningSummary: { type: String, default: 'Photographic evidence appears natural and consistent.' },
-      model: { type: String, default: 'gemini-3.6-flash' },
+      model: { type: String, default: 'qwen/qwen3.8-27b' },
       analyzedAt: { type: Date, default: Date.now },
     },
     civicRelevance: {

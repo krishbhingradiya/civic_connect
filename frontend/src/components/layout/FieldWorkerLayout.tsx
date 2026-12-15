@@ -54,22 +54,21 @@ export default function FieldWorkerLayout() {
 
   const navItems = [
     { to: '/field-worker/dashboard', label: 'Dashboard', icon: LayoutDashboard, badge: null },
-    { to: '/field-worker/challenges', label: 'Assigned Challenges', icon: ClipboardList, badge: '35' },
-    { to: '/field-worker/verification', label: 'Field Verification', icon: CheckCircle2, badge: '10' },
+    { to: '/field-worker/challenges', label: 'Assigned Challenges', icon: ClipboardList, badge: null },
+    { to: '/field-worker/verification', label: 'Field Verification', icon: CheckCircle2, badge: null },
     { to: '/field-worker/before-after', label: 'Before / After', icon: Layers, badge: null },
-    { to: '/field-worker/projects', label: 'Project Monitoring', icon: FolderGit2, badge: '8' },
+    { to: '/field-worker/projects', label: 'Project Monitoring', icon: FolderGit2, badge: null },
     { to: '/field-worker/map', label: 'Field Map (GIS)', icon: MapPin, badge: null },
     { to: '/field-worker/reports', label: 'Reports', icon: FileText, badge: null },
     { to: '/field-worker/activity', label: 'My Activity', icon: History, badge: null },
     { to: '/field-worker/profile', label: 'Profile', icon: UserCheck, badge: null },
   ];
 
-  // Mobile bottom quick bar items
+  // Mobile bottom quick bar items (5-tab responsive layout)
   const mobileNavItems = [
-    { to: '/field-worker/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { to: '/field-worker/challenges', label: 'Assignments', icon: ClipboardList },
+    { to: '/field-worker/dashboard', label: 'Home', icon: LayoutDashboard },
+    { to: '/field-worker/challenges', label: 'Tasks', icon: ClipboardList },
     { to: '/field-worker/verification', label: 'Verify', icon: CheckCircle2, highlight: true },
-    { to: '/field-worker/projects', label: 'Projects', icon: FolderGit2 },
     { to: '/field-worker/map', label: 'Map', icon: MapPin },
     { to: '/field-worker/reports', label: 'Reports', icon: FileText },
   ];
@@ -81,7 +80,13 @@ export default function FieldWorkerLayout() {
     return location.pathname.startsWith(to);
   };
 
-  const workerName = user?.name || 'Er. Rajesh Patel';
+  const workerName = user?.name || 'Field Inspection Officer';
+  const workerInitials = workerName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((n) => n[0]?.toUpperCase() || '')
+    .join('') || 'FO';
   const designation = user?.designation || 'Senior Field Inspection Officer';
   const badgeId = user?.badgeNumber || 'GOV-FO-PWD-101';
   const municipality = 'Anand Municipal Corporation (ULB)';
@@ -138,7 +143,7 @@ export default function FieldWorkerLayout() {
             {/* Officer Duty Profile Snippet */}
             <div className="mx-3 my-3 p-2.5 rounded-lg bg-[#0e2440]/80 border border-[#224d80] flex items-center gap-2.5 shrink-0">
               <div className="w-8 h-8 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40 flex items-center justify-center font-bold text-xs shrink-0">
-                FP
+                {workerInitials}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
@@ -205,6 +210,14 @@ export default function FieldWorkerLayout() {
           </div>
         </aside>
 
+        {/* Mobile Sidebar Backdrop Overlay */}
+        {sidebarOpen && (
+          <div
+            onClick={() => setSidebarOpen(false)}
+            className="fixed inset-0 bg-slate-950/60 z-40 lg:hidden backdrop-blur-xs"
+          />
+        )}
+
         {/* 3. MAIN WORKSPACE AREA */}
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
           {/* Header Bar */}
@@ -248,6 +261,12 @@ export default function FieldWorkerLayout() {
                 <span>FIELD WORKER</span>
               </div>
 
+              {user?.isDemo && (
+                <div className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-extrabold text-[10px] tracking-wider uppercase">
+                  DEMO ACCOUNT
+                </div>
+              )}
+
               <NotificationDropdown />
             </div>
           </header>
@@ -260,7 +279,7 @@ export default function FieldWorkerLayout() {
       </div>
 
       {/* 4. MOBILE-FIRST BOTTOM NAVIGATION DOCK (Sticky on Smartphones) */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 shadow-lg flex items-center justify-around">
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 py-1.5 shadow-lg grid grid-cols-5 gap-1">
         {mobileNavItems.map((item) => {
           const Icon = item.icon;
           const active = isCurrent(item.to);
@@ -268,7 +287,7 @@ export default function FieldWorkerLayout() {
             <Link
               key={item.to}
               to={item.to}
-              className={`flex flex-col items-center justify-center min-w-[56px] py-1 px-1.5 rounded-lg transition-colors ${
+              className={`flex flex-col items-center justify-center min-w-0 py-1 px-1 rounded-lg transition-colors ${
                 item.highlight
                   ? 'bg-blue-900 text-white shadow-sm'
                   : active
@@ -277,7 +296,7 @@ export default function FieldWorkerLayout() {
               }`}
             >
               <Icon size={item.highlight ? 18 : 17} className={item.highlight ? 'text-amber-400' : active ? 'text-blue-900' : 'text-slate-500'} />
-              <span className={`text-[10px] mt-0.5 tracking-tight ${item.highlight ? 'text-white font-extrabold' : active ? 'font-bold text-blue-900' : 'font-medium'}`}>
+              <span className={`text-[10px] mt-0.5 tracking-tight truncate max-w-full ${item.highlight ? 'text-white font-extrabold' : active ? 'font-bold text-blue-900' : 'font-medium'}`}>
                 {item.label}
               </span>
             </Link>

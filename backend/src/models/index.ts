@@ -14,3 +14,4 @@ export * from './DuplicateGroup';
 export * from './EvidenceVerification';
 export * from './University';
 export * from './Industry';
+export * from './ValidationToken';

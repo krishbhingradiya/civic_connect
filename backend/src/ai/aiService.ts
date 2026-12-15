@@ -1,7 +1,10 @@
+import crypto from 'crypto';
 import { env } from '../config/env';
-import { fallbackClassify } from './fallbackClassifier';
-import { GeminiVisionProvider } from './GeminiVisionProvider';
 import { metricsRegistry } from '../middleware/observability';
+import { detectLanguage, fallbackTranslate } from './fallbackTranslator';
+import { isGeminiConfigured } from './geminiClient';
+import { GroqAIError, isGroqConfigured } from './groqClient';
+import { AIProviderOrchestrator, aiOrchestrator } from './providerOrchestrator';
 import {
   AIAnalysisInput,
   AIAnalysisResult,
@@ -9,101 +12,194 @@ import {
   ResolutionVerificationResult,
 } from './types';
 
-export class AIService {
-  private geminiProvider: GeminiVisionProvider | null = null;
+interface TimedCacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
 
-  constructor() {
-    if (env.AI_PROVIDER === 'gemini' && env.GEMINI_API_KEY) {
-      try {
-        this.geminiProvider = new GeminiVisionProvider();
-      } catch (err) {
-        console.warn('⚠️ GeminiVisionProvider init skipped. Fallback classifier ready.');
-      }
+export class AIService {
+  private orchestrator: AIProviderOrchestrator;
+  private translationCache = new Map<string, TimedCacheEntry<string>>();
+  private analysisCache = new Map<string, TimedCacheEntry<AIAnalysisResult>>();
+  private translationInFlight = new Map<string, Promise<string>>();
+  private analysisInFlight = new Map<string, Promise<AIAnalysisResult>>();
+
+  constructor(orchestrator: AIProviderOrchestrator = aiOrchestrator) {
+    this.orchestrator = orchestrator;
+  }
+
+  clearCaches(): void {
+    this.translationCache.clear();
+    this.analysisCache.clear();
+    this.translationInFlight.clear();
+    this.analysisInFlight.clear();
+  }
+
+  private hashKey(raw: string): string {
+    return crypto.createHash('sha256').update(raw).digest('hex');
+  }
+
+  private getCached<T>(cache: Map<string, TimedCacheEntry<T>>, key: string): T | null {
+    const entry = cache.get(key);
+    if (!entry) return null;
+    if (Date.now() > entry.expiresAt) {
+      cache.delete(key);
+      return null;
     }
+    return entry.value;
+  }
+
+  private setCached<T>(
+    cache: Map<string, TimedCacheEntry<T>>,
+    key: string,
+    value: T,
+    ttlMs: number,
+    maxEntries: number
+  ): void {
+    if (ttlMs <= 0) return;
+    if (cache.size >= maxEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey) cache.delete(oldestKey);
+    }
+    cache.set(key, { value, expiresAt: Date.now() + ttlMs });
   }
 
   async analyzeIssue(input: AIAnalysisInput): Promise<AIAnalysisResult> {
     const fullText = [input.description, input.voiceTranscript].filter(Boolean).join('. ');
+    const hasImages = Array.isArray(input.photos) && input.photos.length > 0;
+    const analysisTtlMs = Math.min(env.AI_CACHE_TTL_MS || 900_000, 300_000);
+    const hasProviderConfigured = isGeminiConfigured() || isGroqConfigured();
 
-    if (env.AI_PROVIDER === 'gemini' && (this.geminiProvider || env.GEMINI_API_KEY)) {
-      const startTime = Date.now();
-      try {
-        if (!this.geminiProvider) {
-          this.geminiProvider = new GeminiVisionProvider();
-        }
-        const result = await this.geminiProvider.analyze({
-          ...input,
-          description: fullText,
-        });
-        metricsRegistry.recordGeminiCall(Date.now() - startTime, true);
-        return result;
-      } catch (error: any) {
-        const isTimeout = error.message?.includes('timed out');
-        metricsRegistry.recordGeminiCall(Date.now() - startTime, false, isTimeout);
-        console.warn(`⚠️ Gemini AI analysis error (${error.message}). Falling back to rule-based analysis.`);
-        return fallbackClassify(fullText, input.category, input.problemImpact, input.problemSince, input);
+    if (hasProviderConfigured && !hasImages) {
+      const cacheKey = this.hashKey(
+        JSON.stringify({
+          t: input.title || '',
+          d: fullText,
+          c: input.category || '',
+          sc: input.subcategory || '',
+          oc: input.otherCategoryText || '',
+          ps: input.problemSince || '',
+          pi: input.problemImpact || [],
+          lat: input.latitude ?? null,
+          lng: input.longitude ?? null,
+          addr: input.address || '',
+        })
+      );
+
+      const cached = this.getCached(this.analysisCache, cacheKey);
+      if (cached) {
+        metricsRegistry.recordAiCacheHit();
+        return { ...cached };
       }
+
+      if (this.analysisInFlight.has(cacheKey)) {
+        metricsRegistry.recordAiDeduplicated();
+        return await this.analysisInFlight.get(cacheKey)!;
+      }
+
+      const promise = (async () => {
+        const result = await this.orchestrator.validateComplaint(
+          { ...input, description: fullText },
+          { throwOnUnavailable: false }
+        );
+        if (result.overallDecision !== 'AI_UNAVAILABLE') {
+          this.setCached(this.analysisCache, cacheKey, result, analysisTtlMs, 200);
+        }
+        return result;
+      })().finally(() => {
+        this.analysisInFlight.delete(cacheKey);
+      });
+
+      this.analysisInFlight.set(cacheKey, promise);
+      return await promise;
     }
 
-    return fallbackClassify(fullText, input.category, input.problemImpact, input.problemSince, input);
+    return await this.orchestrator.validateComplaint(
+      { ...input, description: fullText },
+      { throwOnUnavailable: false }
+    );
+  }
+
+  /**
+   * Fail-closed strict multimodal consistency validation across photo, authenticity, description,
+   * title, category, GIS location/ward, severity, and voice transcript.
+   * Uses Gemini primary -> Groq independent failover. Never silently approves when both fail.
+   */
+  async validateSubmissionThreeWay(input: AIAnalysisInput): Promise<AIAnalysisResult> {
+    if (!Array.isArray(input.photos) || input.photos.length === 0) {
+      throw new GroqAIError('Photographic evidence is required for multimodal validation.', 400, false);
+    }
+
+    const fullText = [input.description, input.voiceTranscript].filter(Boolean).join('. ');
+    return await this.orchestrator.validateComplaint(
+      {
+        ...input,
+        description: fullText,
+        strictThreeWay: true,
+      },
+      { throwOnUnavailable: true }
+    );
   }
 
   async verifyResolution(
     input: ResolutionVerificationInput
   ): Promise<ResolutionVerificationResult> {
-    if (env.AI_PROVIDER === 'gemini' && (this.geminiProvider || env.GEMINI_API_KEY)) {
-      try {
-        if (!this.geminiProvider) {
-          this.geminiProvider = new GeminiVisionProvider();
-        }
-        return await this.geminiProvider.verifyResolution(input);
-      } catch (error: any) {
-        console.warn(`⚠️ Gemini verification error (${error.message}). Using rule verification.`);
-      }
-    }
-
-    return {
-      status: 'likely_resolved',
-      confidence: 0.85,
-      reasoning: 'Field officer uploaded resolution evidence photograph and remarks. Marked for citizen confirmation.',
-      detectedChanges: ['Remediation photographic proof submitted by field officer'],
-      recommendation: 'citizen_verification',
-    };
+    return await this.orchestrator.verifyResolution(input);
   }
 
   async transcribeAudio(
     audioBuffer: Buffer,
     mimeType = 'audio/webm',
     targetLanguage = 'en'
-  ): Promise<{ transcript: string; translatedText?: string; detectedLanguage?: string }> {
-    if (env.GEMINI_API_KEY) {
-      try {
-        if (!this.geminiProvider) {
-          this.geminiProvider = new GeminiVisionProvider();
-        }
-        return await this.geminiProvider.transcribeAudio(audioBuffer, mimeType, targetLanguage);
-      } catch (error: any) {
-        console.warn(`⚠️ Gemini audio transcription error (${error.message}).`);
-      }
-    }
-    return { transcript: '' };
+  ): Promise<{
+    originalTranscript: string;
+    transcript: string;
+    translatedText?: string;
+    detectedLanguage?: string;
+    provider: 'gemini' | 'groq' | 'none';
+    model: string;
+    fallbackUsed: boolean;
+  }> {
+    return await this.orchestrator.transcribeAudio(audioBuffer, mimeType, targetLanguage);
   }
 
   async translateText(
     text: string,
     targetLanguage: 'en' | 'hi' | 'gu'
   ): Promise<string> {
-    if (env.GEMINI_API_KEY) {
-      try {
-        if (!this.geminiProvider) {
-          this.geminiProvider = new GeminiVisionProvider();
-        }
-        return await this.geminiProvider.translateText(text, targetLanguage);
-      } catch (error: any) {
-        console.warn(`⚠️ Gemini text translation error (${error.message}).`);
-      }
+    const trimmed = text?.trim();
+    if (!trimmed) return text;
+
+    const sourceLang = detectLanguage(trimmed);
+    if (sourceLang === targetLanguage) {
+      return trimmed;
     }
-    return text;
+
+    const cacheKey = this.hashKey(`${targetLanguage}:${trimmed}`);
+    const cached = this.getCached(this.translationCache, cacheKey);
+    if (cached) {
+      metricsRegistry.recordAiCacheHit();
+      return cached;
+    }
+
+    if (this.translationInFlight.has(cacheKey)) {
+      metricsRegistry.recordAiDeduplicated();
+      return await this.translationInFlight.get(cacheKey)!;
+    }
+
+    const promise = (async () => {
+      const result = await this.orchestrator.translateText(trimmed, targetLanguage);
+      if (result && result !== trimmed) {
+        this.setCached(this.translationCache, cacheKey, result, env.AI_CACHE_TTL_MS || 900_000, 500);
+        return result;
+      }
+      return await fallbackTranslate(trimmed, targetLanguage);
+    })().finally(() => {
+      this.translationInFlight.delete(cacheKey);
+    });
+
+    this.translationInFlight.set(cacheKey, promise);
+    return await promise;
   }
 }
 
@@ -120,7 +216,7 @@ export async function transcribeAudio(
   audioBuffer: Buffer,
   mimeType = 'audio/webm',
   targetLanguage = 'en'
-): Promise<{ transcript: string; translatedText?: string; detectedLanguage?: string }> {
+) {
   return aiService.transcribeAudio(audioBuffer, mimeType, targetLanguage);
 }
 export async function translateText(
@@ -130,3 +226,4 @@ export async function translateText(
   return aiService.translateText(text, targetLanguage);
 }
 export * from './types';
+export * from './providerOrchestrator';

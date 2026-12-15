@@ -34,6 +34,7 @@ import { useSocket } from '../../context/SocketContext';
 import { apiClient } from '../../api/client';
 import { NotificationItem } from '../../types';
 import { NationalEmblem, SwachhBharatLogo, DigitalIndiaLogo } from './GovernmentBrandLogos';
+import { getLocalizedPersonName } from '../../utils/nameTransliterator';
 
 export default function GovernmentHeader() {
   const { t, i18n } = useTranslation();
@@ -44,22 +45,31 @@ export default function GovernmentHeader() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [avatarError, setAvatarError] = useState(false);
   const drawerRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
-  // Load unread notification count
   useEffect(() => {
-    if (isAuthenticated) {
-      loadUnreadCount();
+    setAvatarError(false);
+  }, [user?.avatar]);
 
-      if (socket) {
-        socket.on('notification:new', () => {
-          setUnreadCount((prev) => prev + 1);
-        });
-      }
-    } else {
+  // Load unread notification count with clean Socket listener teardown
+  useEffect(() => {
+    if (!isAuthenticated) {
       setUnreadCount(0);
+      return;
     }
+
+    loadUnreadCount();
+
+    if (!socket) return;
+    const handleNewNotification = () => {
+      setUnreadCount((prev) => prev + 1);
+    };
+    socket.on('notification:new', handleNewNotification);
+    return () => {
+      socket.off('notification:new', handleNewNotification);
+    };
   }, [isAuthenticated, socket]);
 
   // Handle ESC key to close drawer
@@ -146,6 +156,10 @@ export default function GovernmentHeader() {
   };
 
   const isEnglish = i18n.language === 'en';
+  const localizedUserName = getLocalizedPersonName(user?.name, i18n.language || 'en') || user?.name || '';
+  const localizedUserRole = user?.role
+    ? t(`roles.${user.role}`, { defaultValue: user.role.replace(/_/g, ' ') })
+    : '';
 
   return (
     <>
@@ -183,11 +197,7 @@ export default function GovernmentHeader() {
                 {t('nav.brandName')}
               </span>
               <span className="bg-[#fef3c7] border border-[#fde68a] text-[#92400e] font-extrabold text-[10px] lg:text-[11px] px-2 py-0.5 rounded shadow-2xs">
-                {isEnglish
-                  ? 'NATIONAL GRIEVANCE PORTAL'
-                  : i18n.language === 'gu'
-                  ? 'રાષ્ટ્રીય ફરિયાદ પોર્ટલ'
-                  : 'राष्ट्रीय जन शिकायत पोर्टल'}
+                {t('common.nationalPortalBadge')}
               </span>
             </div>
             <span className="text-[11px] lg:text-xs text-slate-500 font-medium tracking-normal mt-0.5">
@@ -300,14 +310,29 @@ export default function GovernmentHeader() {
             {isAuthenticated ? (
               <Link
                 to="/profile"
-                className="flex items-center gap-2 bg-[#ff9900] hover:bg-[#e68a00] text-slate-950 font-extrabold px-3 sm:px-4 py-1.5 rounded-lg text-xs transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-300"
+                className="flex items-center gap-2 bg-[#ff9900] hover:bg-[#e68a00] text-slate-950 font-extrabold px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs transition-colors shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-300"
               >
-                <div className="w-5 h-5 rounded-full bg-slate-950 text-white flex items-center justify-center font-bold text-[10px]">
-                  {user?.name?.charAt(0) || 'U'}
-                </div>
-                <span className="truncate max-w-[100px] sm:max-w-[120px]">
-                  {user?.name}
+                {user?.avatar && !avatarError ? (
+                  <img
+                    key={user.avatar}
+                    src={user.avatar}
+                    alt={localizedUserName || 'User'}
+                    onError={() => setAvatarError(true)}
+                    className="w-6 h-6 rounded-full object-cover object-top border border-slate-950/30 bg-white shrink-0"
+                  />
+                ) : (
+                  <div className="w-6 h-6 rounded-full bg-slate-950 text-white flex items-center justify-center font-bold text-[10px] shrink-0">
+                    {localizedUserName?.charAt(0) || user?.name?.charAt(0) || 'U'}
+                  </div>
+                )}
+                <span className="truncate max-w-[115px] sm:max-w-[140px]">
+                  {localizedUserName}
                 </span>
+                {user?.isDemo && (
+                  <span className="text-[9px] font-extrabold uppercase bg-slate-950 text-amber-300 px-1.5 py-0.5 rounded">
+                    DEMO
+                  </span>
+                )}
               </Link>
             ) : (
               <Link
@@ -342,7 +367,7 @@ export default function GovernmentHeader() {
           {/* LATEST UPDATES BADGE */}
           <div className="bg-[#f59e0b] text-slate-950 font-extrabold text-[10px] sm:text-[11px] px-2.5 py-0.5 rounded flex items-center gap-1.5 shrink-0 shadow-xs uppercase tracking-wide">
             <span className="w-2 h-2 rounded-full bg-red-600 animate-ping shrink-0" />
-            <span>{isEnglish ? 'LATEST UPDATES:' : t('common.latestUpdates')}</span>
+            <span>{t('common.latestUpdates')}</span>
           </div>
 
           {/* Continuous Sliding Marquee News Content */}
@@ -398,7 +423,7 @@ export default function GovernmentHeader() {
                   <NationalEmblem className="h-8 w-auto" />
                   <div>
                     <h2 className="font-extrabold text-sm text-white">
-                      {t('nav.brandName')} Portal
+                      {t('common.brandPortalTitle')}
                     </h2>
                     <p className="text-[10px] text-slate-300">
                       {t('nav.brandSubtitle')}
@@ -420,12 +445,29 @@ export default function GovernmentHeader() {
                 {isAuthenticated ? (
                   <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200/80 flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-blue-900 text-white flex items-center justify-center font-bold text-sm">
-                        {user?.name?.charAt(0) || 'U'}
-                      </div>
+                      {user?.avatar && !avatarError ? (
+                        <img
+                          key={user.avatar}
+                          src={user.avatar}
+                          alt={localizedUserName || 'User'}
+                          onError={() => setAvatarError(true)}
+                          className="w-10 h-10 rounded-full object-cover object-top border border-blue-300 bg-white shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-full bg-blue-900 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                          {localizedUserName?.charAt(0) || user?.name?.charAt(0) || 'U'}
+                        </div>
+                      )}
                       <div>
-                        <p className="font-bold text-xs text-slate-900">{user?.name}</p>
-                        <p className="text-[10px] text-slate-500 capitalize">{user?.role?.replace('_', ' ')}</p>
+                        <p className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
+                          <span>{localizedUserName}</span>
+                          {user?.isDemo && (
+                            <span className="text-[9px] font-extrabold uppercase bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.5 rounded">
+                              DEMO
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[10px] text-slate-500">{localizedUserRole}</p>
                       </div>
                     </div>
                     <button

@@ -519,7 +519,7 @@ export default function FieldWorkerVerificationPage() {
     const dateStr = new Date().toLocaleString('en-GB');
     ctx.fillStyle = '#38bdf8';
     ctx.font = '10px monospace';
-    ctx.fillText(`GPS: ${latStr}°N, ${lngStr}°E (±${capturedLocation?.accuracy || 5}m) | TIME: ${dateStr} | OFFICER: ${user?.name || 'Er. Rajesh Patel'}`, 12, canvas.height - bannerHeight + 40);
+    ctx.fillText(`GPS: ${latStr}°N, ${lngStr}°E (±${capturedLocation?.accuracy || 5}m) | TIME: ${dateStr} | OFFICER: ${user?.name || 'Field Worker'}`, 12, canvas.height - bannerHeight + 40);
 
     const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
     const newPhoto = {
@@ -738,7 +738,7 @@ export default function FieldWorkerVerificationPage() {
         reportId: submittedReportData.reportId,
         reportType: 'Official Field Verification Docket',
         visitId: submittedReportData.visitId,
-        workerName: user?.name || 'Er. Rajesh Patel',
+        workerName: user?.name || 'Field Worker',
         workerId: 'GOV-FO-PWD-101',
         workerRole: 'Senior Field Inspection Officer',
         department: ch.category || 'Public Works & Civil Infrastructure',
@@ -1365,7 +1365,7 @@ export default function FieldWorkerVerificationPage() {
                 </div>
                 <div>
                   <span className="text-[10px] font-bold text-slate-500 uppercase block">Field Officer</span>
-                  <span className="font-bold text-slate-900">{user?.name || 'Er. Rajesh Patel'}</span>
+                  <span className="font-bold text-slate-900">{user?.name || 'Field Worker'}</span>
                 </div>
                 <div>
                   <span className="text-[10px] font-bold text-slate-500 uppercase block">Inspection Date</span>
@@ -1884,7 +1884,7 @@ export default function FieldWorkerVerificationPage() {
                           </div>
                           <div className="flex items-center justify-between">
                             <span className="text-slate-400">Officer / ULB:</span>
-                            <span className="text-emerald-300">{user?.name || 'Er. Rajesh Patel'} ({challenge.ward || 'Ward 12'})</span>
+                            <span className="text-emerald-300">{user?.name || 'Field Worker'} ({challenge.ward || 'Ward 12'})</span>
                           </div>
                         </div>
                       </div>

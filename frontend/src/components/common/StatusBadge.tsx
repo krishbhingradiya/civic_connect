@@ -29,10 +29,17 @@ export default function StatusBadge({ status, size = 'md' }: StatusBadgeProps) {
           dot: 'bg-blue-500',
         };
       case 'acknowledged':
+      case 'validated':
         return {
           icon: Clock,
           bg: 'bg-cyan-50 text-cyan-800 border-cyan-200',
           dot: 'bg-cyan-500',
+        };
+      case 'needs_manual_classification':
+        return {
+          icon: Clock,
+          bg: 'bg-orange-50 text-orange-800 border-orange-200',
+          dot: 'bg-orange-500',
         };
       case 'routed':
       case 'assigned':
@@ -48,6 +55,11 @@ export default function StatusBadge({ status, size = 'md' }: StatusBadgeProps) {
           dot: 'bg-amber-500',
         };
       case 'resolution_submitted':
+        return {
+          icon: FileCheck2,
+          bg: 'bg-violet-50 text-violet-800 border-violet-200',
+          dot: 'bg-violet-500',
+        };
       case 'verification_pending':
         return {
           icon: FileCheck2,
@@ -94,7 +106,7 @@ export default function StatusBadge({ status, size = 'md' }: StatusBadgeProps) {
     >
       <span className={`w-1.5 h-1.5 rounded-full ${config.dot}`} />
       <Icon size={isSm ? 11 : 13} />
-      <span>{t(`status.${status}`)}</span>
+      <span>{t(`status.${status}`, { defaultValue: status.replace(/_/g, ' ') })}</span>
     </span>
   );
 }

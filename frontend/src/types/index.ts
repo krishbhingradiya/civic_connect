@@ -15,6 +15,7 @@ export type UserRole =
 export type ComplaintStatus =
   | 'submitted'
   | 'acknowledged'
+  | 'validated'
   | 'routed'
   | 'assigned'
   | 'in_progress'
@@ -23,7 +24,8 @@ export type ComplaintStatus =
   | 'resolved'
   | 'reopened'
   | 'closed'
-  | 'rejected';
+  | 'rejected'
+  | 'needs_manual_classification';
 
 export type ComplaintPriority = 'low' | 'medium' | 'high' | 'critical';
 export type Priority = ComplaintPriority;
@@ -77,6 +79,7 @@ export interface User {
   city?: string;
   pincode?: string;
   preferredLanguage?: string;
+  isDemo?: boolean;
 }
 
 export interface AdminCredentialRecord {

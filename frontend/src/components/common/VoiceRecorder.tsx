@@ -13,6 +13,7 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { translateCivicText } from '../../utils/translator';
 
 interface VoiceRecorderProps {
   transcript: string;
@@ -37,6 +38,8 @@ export default function VoiceRecorder({
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
+  const [translationError, setTranslationError] = useState<string | null>(null);
+  const [transcriptionError, setTranscriptionError] = useState<string | null>(null);
   const [lastAudioBlob, setLastAudioBlob] = useState<Blob | null>(null);
 
   const isRecordingRef = useRef(false);
@@ -128,8 +131,8 @@ export default function VoiceRecorder({
           onAudioBlobReady(audioBlob);
         }
 
-        // Transcribe & Translate via Gemini 3.6 Flash
-        await transcribeWithGeminiAI(audioBlob, targetLang);
+        // Transcribe & Translate via Groq Whisper + LLM
+        await transcribeWithGroqAI(audioBlob, targetLang);
       };
 
       mediaRecorder.start(200);
@@ -153,7 +156,7 @@ export default function VoiceRecorder({
       }, 1000);
     } catch (err: any) {
       console.warn('Microphone permission error:', err);
-      alert('Microphone access is required to record voice notes. Please grant microphone permissions.');
+      setTranscriptionError('Microphone access is required to record voice notes. Please allow mic permissions in your browser.');
     }
   };
 
@@ -184,8 +187,9 @@ export default function VoiceRecorder({
     }
   };
 
-  const transcribeWithGeminiAI = async (audioBlob: Blob, lang: 'en' | 'hi' | 'gu') => {
+  const transcribeWithGroqAI = async (audioBlob: Blob, lang: 'en' | 'hi' | 'gu') => {
     setIsTranscribing(true);
+    setTranscriptionError(null);
     try {
       const formData = new FormData();
       formData.append('audio', audioBlob, 'voice_note.webm');
@@ -195,11 +199,16 @@ export default function VoiceRecorder({
         headers: { 'Content-Type': 'multipart/form-data' },
       });
 
-      if (res.data.success && res.data.data?.transcript) {
-        onTranscriptChange(res.data.data.transcript);
+      if (res.data.success && (res.data.data?.originalTranscript || res.data.data?.transcript)) {
+        onTranscriptChange(res.data.data.originalTranscript || res.data.data.transcript);
+      } else {
+        setTranscriptionError('Audio uploaded, but no speech could be transcribed. You may type or edit the description manually.');
       }
-    } catch (err) {
-      console.warn('Gemini audio transcription error');
+    } catch (err: any) {
+      setTranscriptionError(
+        err?.response?.data?.error?.message ||
+          'Voice transcription is temporarily unavailable or rate-limited. Please edit the transcript manually.'
+      );
     } finally {
       setIsTranscribing(false);
     }
@@ -208,18 +217,13 @@ export default function VoiceRecorder({
   const handleTranslateExistingText = async (lang: 'en' | 'hi' | 'gu') => {
     if (!transcript.trim()) return;
     setIsTranslating(true);
+    setTranslationError(null);
     setTargetLang(lang);
     try {
-      const res = await apiClient.post('/ai/translate-text', {
-        text: transcript,
-        targetLanguage: lang,
-      });
-
-      if (res.data.success && res.data.data?.translatedText) {
-        onTranscriptChange(res.data.data.translatedText);
-      }
-    } catch (err) {
-      alert('Translation service temporarily unavailable.');
+      const translated = await translateCivicText(transcript, lang);
+      onTranscriptChange(translated);
+    } catch (err: any) {
+      setTranslationError(err?.message || 'Translation service temporarily unavailable.');
     } finally {
       setIsTranslating(false);
     }
@@ -240,7 +244,7 @@ export default function VoiceRecorder({
           <div>
             <p className="font-bold text-slate-900">{t('report.voiceLabel')}</p>
             <p className="text-slate-500 text-[11px]">
-              Speak in any language — Gemini AI transcribes and translates your voice in real time.
+              Speak in Gujarati, Hindi, or English — Speech AI transcribes your voice while preserving your original meaning.
             </p>
           </div>
         </div>
@@ -320,15 +324,27 @@ export default function VoiceRecorder({
         </div>
       )}
 
-      {/* Gemini AI Transcription & Translation Loading Banner */}
+      {/* Groq AI Transcription & Translation Loading / Error Banner */}
       {(isTranscribing || isTranslating) && (
         <div className="flex items-center gap-2.5 p-3 bg-blue-50 border border-blue-200 rounded-lg text-blue-900 text-xs animate-pulse">
           <RefreshCw size={15} className="animate-spin text-blue-700" />
           <span className="font-semibold">
             {isTranscribing
-              ? `Processing & translating voice note via Google Gemini AI (${targetLang.toUpperCase()})...`
+              ? `Processing voice note (${targetLang.toUpperCase()})...`
               : `Translating complaint text into ${targetLang.toUpperCase()}...`}
           </span>
+        </div>
+      )}
+      {transcriptionError && (
+        <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-amber-900 text-xs flex items-center justify-between gap-2">
+          <span className="font-medium">{transcriptionError}</span>
+          <button
+            type="button"
+            onClick={() => setTranscriptionError(null)}
+            className="text-amber-800 hover:underline font-bold shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -351,7 +367,7 @@ export default function VoiceRecorder({
             <span>{t('report.voiceTranscript')}</span>
           </label>
           <span className="text-[10px] text-slate-500 italic">
-            Gemini Multimodal AI Powered
+            Multimodal Speech AI Powered
           </span>
         </div>
 
@@ -365,7 +381,8 @@ export default function VoiceRecorder({
 
         {/* 1-Click Language Translation Buttons */}
         {transcript.trim() && (
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+          <div className="space-y-1.5 pt-1">
+            <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11px] text-slate-500 font-semibold flex items-center gap-1">
               <Languages size={13} className="text-blue-700" />
               <span>Instant Translate:</span>
@@ -375,12 +392,15 @@ export default function VoiceRecorder({
               type="button"
               onClick={() => handleTranslateExistingText('hi')}
               disabled={isTranslating}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
                 targetLang === 'hi'
                   ? 'bg-blue-900 text-white border-blue-900 shadow-2xs'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
               }`}
             >
+              {isTranslating && targetLang === 'hi' ? (
+                <RotateCw size={11} className="animate-spin" />
+              ) : null}
               🇮🇳 हिन्दी (Hindi)
             </button>
 
@@ -388,12 +408,15 @@ export default function VoiceRecorder({
               type="button"
               onClick={() => handleTranslateExistingText('gu')}
               disabled={isTranslating}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
                 targetLang === 'gu'
                   ? 'bg-blue-900 text-white border-blue-900 shadow-2xs'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
               }`}
             >
+              {isTranslating && targetLang === 'gu' ? (
+                <RotateCw size={11} className="animate-spin" />
+              ) : null}
               🇮🇳 ગુજરાતી (Gujarati)
             </button>
 
@@ -401,14 +424,21 @@ export default function VoiceRecorder({
               type="button"
               onClick={() => handleTranslateExistingText('en')}
               disabled={isTranslating}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
                 targetLang === 'en'
                   ? 'bg-blue-900 text-white border-blue-900 shadow-2xs'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
               }`}
             >
+              {isTranslating && targetLang === 'en' ? (
+                <RotateCw size={11} className="animate-spin" />
+              ) : null}
               🇬🇧 English
             </button>
+            </div>
+            {translationError && (
+              <p className="text-[11px] font-medium text-red-600">{translationError}</p>
+            )}
           </div>
         )}
       </div>

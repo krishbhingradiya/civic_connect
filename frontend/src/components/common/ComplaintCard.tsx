@@ -59,7 +59,7 @@ export default function ComplaintCard({ complaint, adminView }: ComplaintCardPro
               className="w-16 h-12 rounded object-cover border border-slate-300"
             />
             <span className="absolute bottom-0.5 left-0.5 bg-slate-900/80 text-white text-[8px] font-bold px-1 rounded">
-              Before
+              {t('common.before')}
             </span>
           </div>
           <span className="text-slate-400 font-bold text-xs">→</span>
@@ -70,7 +70,7 @@ export default function ComplaintCard({ complaint, adminView }: ComplaintCardPro
               className="w-16 h-12 rounded object-cover border-2 border-emerald-500"
             />
             <span className="absolute bottom-0.5 left-0.5 bg-emerald-800 text-white text-[8px] font-bold px-1 rounded">
-              After (Geotagged)
+              {t('common.afterGeotagged')}
             </span>
           </div>
         </div>
@@ -94,7 +94,7 @@ export default function ComplaintCard({ complaint, adminView }: ComplaintCardPro
           {complaint.wardId && (
             <span className="flex items-center gap-1">
               <Building2 size={13} className="text-slate-400" />
-              <span>Ward {complaint.wardId.wardNumber} ({complaint.wardId.name})</span>
+              <span>{t('common.wardLabel')} {complaint.wardId.wardNumber} ({complaint.wardId.name})</span>
             </span>
           )}
 

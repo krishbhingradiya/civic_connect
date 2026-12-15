@@ -16,8 +16,10 @@ import {
   FolderGit2,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function FacultyMilestonesPage() {
+  const toast = useToast();
   const [milestones, setMilestones] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'all' | 'Upcoming' | 'In Progress' | 'Completed' | 'Delayed'>('all');
@@ -61,7 +63,7 @@ export default function FacultyMilestonesPage() {
     if (!selectedSubmission || !reviewAction) return;
 
     if (reviewAction === 'REQUEST REVISION' && !mentorComment.trim()) {
-      alert('A mentor comment explaining what needs to be changed is required when requesting revision.');
+      toast.warning('A mentor comment explaining what needs to be changed is required when requesting revision.');
       return;
     }
 
@@ -81,7 +83,7 @@ export default function FacultyMilestonesPage() {
         loadMilestones();
       }
     } catch (err: any) {
-      alert(err.response?.data?.message || 'Failed to submit review');
+      toast.error(err.response?.data?.message || 'Failed to submit review');
     } finally {
       setSubmittingReview(false);
     }
@@ -105,7 +107,7 @@ export default function FacultyMilestonesPage() {
         loadMilestones();
       }
     } catch (err) {
-      alert('Failed to create milestone');
+      toast.error('Failed to create milestone');
     }
   };
 

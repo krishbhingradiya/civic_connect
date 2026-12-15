@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Globe, PhoneCall, Wifi, WifiOff } from 'lucide-react';
 import { useOffline } from '../../context/OfflineContext';
+import { useAuth } from '../../context/AuthContext';
+import { apiClient } from '../../api/client';
 
 interface GovernmentUtilityBarProps {
   showSkipLink?: boolean;
@@ -10,6 +12,7 @@ interface GovernmentUtilityBarProps {
 export default function GovernmentUtilityBar({ showSkipLink = false }: GovernmentUtilityBarProps = {}) {
   const { t, i18n } = useTranslation();
   const { isOnline } = useOffline();
+  const { isAuthenticated, user, updateUser } = useAuth();
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base');
 
   const handleLanguageChange = (lang: string) => {
@@ -17,6 +20,10 @@ export default function GovernmentUtilityBar({ showSkipLink = false }: Governmen
     localStorage.setItem('civic_lang', lang);
     if (typeof document !== 'undefined') {
       document.documentElement.lang = lang;
+    }
+    if (isAuthenticated && user) {
+      updateUser({ ...user, preferredLanguage: lang });
+      apiClient.put('/auth/me', { preferredLanguage: lang }).catch(() => {});
     }
   };
 

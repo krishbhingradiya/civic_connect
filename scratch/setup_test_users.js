@@ -1,7 +1,9 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
-const uri = 'mongodb+srv://romitkakadiya2703_db_user:romit_2703@civicconnect-cluster.mzlfuu6.mongodb.net/civicconnect?appName=civicconnect-cluster';
+try { require("dotenv").config({ path: require("path").resolve(__dirname, "../backend/.env") }); } catch {}
+const uri = process.env.MONGODB_URI;
+if (!uri) { throw new Error("MONGODB_URI must be set in backend/.env or environment variables."); }
 
 async function setupUsers() {
   await mongoose.connect(uri);

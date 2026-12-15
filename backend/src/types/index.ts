@@ -24,7 +24,8 @@ export type ComplaintStatus =
   | 'resolved'
   | 'reopened'
   | 'closed'
-  | 'rejected';
+  | 'rejected'
+  | 'needs_manual_classification';
 
 export type ComplaintPriority = 'low' | 'medium' | 'high' | 'critical';
 

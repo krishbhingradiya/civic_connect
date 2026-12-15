@@ -15,32 +15,54 @@ export default function LiveMapPage() {
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(true);
 
+  // Load semi-static GIS overlays (wards + hotspots) once on mount
   useEffect(() => {
-    loadMapData();
-  }, [category, status]);
-
-  const loadMapData = async () => {
-    setLoading(true);
-    try {
-      let complaintUrl = '/map/complaints?';
-      if (category) complaintUrl += `category=${category}&`;
-      if (status) complaintUrl += `status=${status}&`;
-
-      const [cRes, wRes, hRes] = await Promise.all([
-        apiClient.get(complaintUrl),
-        apiClient.get('/map/wards'),
-        apiClient.get('/map/hotspots'),
-      ]);
-
-      if (cRes.data.success) setComplaints(cRes.data.data?.features || []);
-      if (wRes.data.success) setWards(wRes.data.data?.features || []);
-      if (hRes.data.success) setHotspots(hRes.data.data || []);
-    } catch (e) {
-      console.warn('Live map load error');
-    } finally {
-      setLoading(false);
+    const controller = new AbortController();
+    async function loadOverlays() {
+      try {
+        const [wRes, hRes] = await Promise.all([
+          apiClient.get('/map/wards', { signal: controller.signal }),
+          apiClient.get('/map/hotspots', { signal: controller.signal }),
+        ]);
+        if (wRes.data.success) setWards(wRes.data.data?.features || []);
+        if (hRes.data.success) setHotspots(hRes.data.data || []);
+      } catch (e: any) {
+        if (e?.name !== 'CanceledError' && e?.code !== 'ERR_CANCELED') {
+          console.warn('Live map overlay load error');
+        }
+      }
     }
-  };
+    loadOverlays();
+    return () => controller.abort();
+  }, []);
+
+  // Load filtered complaint markers independently when filters change
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadComplaints() {
+      setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (category) params.set('category', category);
+        if (status) params.set('status', status);
+        const queryString = params.toString();
+        const complaintUrl = queryString ? `/map/complaints?${queryString}` : '/map/complaints';
+
+        const cRes = await apiClient.get(complaintUrl, { signal: controller.signal });
+        if (cRes.data.success) setComplaints(cRes.data.data?.features || []);
+      } catch (e: any) {
+        if (e?.name !== 'CanceledError' && e?.code !== 'ERR_CANCELED') {
+          console.warn('Live map load error');
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      }
+    }
+    loadComplaints();
+    return () => controller.abort();
+  }, [category, status]);
 
   return (
     <div className="space-y-6">

@@ -28,6 +28,10 @@ export async function getOverview(req: Request, res: Response) {
       total,
       open,
       inProgress,
+      pendingVerification,
+      reopened,
+      unassigned,
+      dueSoon,
       resolvedToday,
       totalResolved,
       breached,
@@ -35,8 +39,12 @@ export async function getOverview(req: Request, res: Response) {
       avgResolutionData,
     ] = await Promise.all([
       Complaint.countDocuments(),
-      Complaint.countDocuments({ status: { $in: ['submitted', 'acknowledged', 'routed'] } }),
-      Complaint.countDocuments({ status: { $in: ['assigned', 'in_progress', 'resolution_submitted', 'verification_pending'] } }),
+      Complaint.countDocuments({ status: { $in: ['submitted', 'acknowledged', 'validated', 'routed', 'needs_manual_classification'] } }),
+      Complaint.countDocuments({ status: { $in: ['assigned', 'in_progress', 'reopened'] } }),
+      Complaint.countDocuments({ status: { $in: ['resolution_submitted', 'verification_pending'] } }),
+      Complaint.countDocuments({ status: 'reopened' }),
+      Complaint.countDocuments({ assignedOfficerId: { $exists: false }, status: { $nin: ['resolved', 'closed', 'rejected'] } }),
+      Complaint.countDocuments({ slaState: 'due_soon', status: { $nin: ['resolved', 'closed', 'rejected'] } }),
       Complaint.countDocuments({ status: 'resolved', resolvedAt: { $gte: todayStart } }),
       Complaint.countDocuments({ status: { $in: ['resolved', 'closed'] } }),
       Complaint.countDocuments({ slaState: { $in: ['breached', 'escalated'] }, status: { $nin: ['resolved', 'closed', 'rejected'] } }),
@@ -66,58 +74,66 @@ export async function getOverview(req: Request, res: Response) {
 
     const avgResolutionHours = avgResolutionData.length > 0
       ? Math.round(avgResolutionData[0].avgHours * 10) / 10
-      : 24.5;
+      : null;
 
     const totalClosedOrBreached = totalResolved + breached;
     const slaComplianceRate = totalClosedOrBreached > 0
       ? Math.round((totalResolved / totalClosedOrBreached) * 100)
-      : 94;
+      : null;
 
-    // Fetch department breakdown
-    const departments = await Department.find({ isActive: true }).lean();
-    const deptStatsAgg = await Complaint.aggregate([
-      {
-        $group: {
-          _id: '$departmentId',
-          total: { $sum: 1 },
-          open: {
-            $sum: { $cond: [{ $in: ['$status', ['submitted', 'acknowledged', 'routed', 'assigned', 'in_progress']] }, 1, 0] },
+    // Fetch department breakdown & actual active field worker counts from MongoDB
+    const [departments, deptStatsAgg, workerCountsAgg] = await Promise.all([
+      Department.find({ isActive: true }).lean(),
+      Complaint.aggregate([
+        {
+          $group: {
+            _id: '$departmentId',
+            total: { $sum: 1 },
+            open: {
+              $sum: {
+                $cond: [
+                  { $in: ['$status', ['submitted', 'acknowledged', 'validated', 'routed', 'assigned', 'in_progress', 'reopened']] },
+                  1,
+                  0,
+                ],
+              },
+            },
           },
         },
-      },
+      ]),
+      User.aggregate([
+        {
+          $match: {
+            role: { $in: ['field_worker', 'field_officer'] },
+            isActive: true,
+            departmentId: { $exists: true },
+          },
+        },
+        { $group: { _id: '$departmentId', count: { $sum: 1 } } },
+      ]),
     ]);
+
     const deptMap = new Map(deptStatsAgg.map((s) => [s._id ? s._id.toString() : 'unassigned', s]));
-    // Department capacity mapping: base fleet capacity and assigned officers
-    const departmentCapacities: Record<string, { squadCapacity: number; officers: number; code: string }> = {
-      'Public Works Department': { squadCapacity: 5, officers: 4, code: 'PWD-01' },
-      'Solid Waste Management & Sanitation': { squadCapacity: 8, officers: 5, code: 'SWM-02' },
-      'Electrical & Street Lighting': { squadCapacity: 4, officers: 3, code: 'ELE-03' },
-      'Water Supply Department': { squadCapacity: 5, officers: 3, code: 'WTR-04' },
-      'Drainage & Sewerage Department': { squadCapacity: 4, officers: 3, code: 'DRN-05' },
-      'Parks, Gardens & Environment': { squadCapacity: 3, officers: 2, code: 'ENV-06' },
-      'Traffic & Road Safety Department': { squadCapacity: 4, officers: 2, code: 'TRF-07' },
-      'Nodal / General Grievance Pool': { squadCapacity: 4, officers: 2, code: 'GEN-08' },
-    };
+    const workerMap = new Map(workerCountsAgg.map((w) => [w._id.toString(), w.count]));
 
     const departmentStats = departments.map((d) => {
       const s = deptMap.get(d._id.toString()) || { total: 0, open: 0 };
-      const cap = departmentCapacities[d.name] || { squadCapacity: 5, officers: 3, code: 'DEPT' };
-      const activeTasks = Math.max(1, s.open || 1);
-      const totalSquads = Math.max(cap.squadCapacity, activeTasks + 1);
-      const percentage = Math.round((activeTasks / totalSquads) * 100);
+      const realOfficers = workerMap.get(d._id.toString()) || 0;
+      const activeTasks = s.open || 0;
+      const capacity = Math.max(realOfficers, activeTasks, 1);
+      const percentage = activeTasks > 0 ? Math.min(100, Math.round((activeTasks / capacity) * 100)) : 0;
       let health = 'Optimal';
       if (percentage >= 85) health = 'High Load';
       else if (percentage >= 65) health = 'Normal';
-      else health = 'Optimal';
 
       return {
         departmentId: d._id,
         name: d.name,
-        code: cap.code,
+        code: d.code,
         active: activeTasks,
-        total: totalSquads,
+        total: s.total || 0,
         percentage,
-        officers: cap.officers,
+        officers: realOfficers,
         health,
       };
     });
@@ -145,6 +161,10 @@ export async function getOverview(req: Request, res: Response) {
       total,
       open,
       inProgress,
+      pendingVerification,
+      reopened,
+      unassigned,
+      dueSoon,
       resolvedToday,
       totalResolved,
       overdue: breached,

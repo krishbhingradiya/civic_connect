@@ -19,7 +19,7 @@ describe('Advanced Image Authenticity & Civic Evidence Verification Engine', () 
       await mongoose.connect(env.MONGODB_URI);
     }
 
-    const cLogin = await request(app).post('/api/auth/login').send({ email: 'citizen.rahul@example.com', password: 'Citizen@123' });
+    const cLogin = await request(app).post('/api/auth/demo-login').send({});
     citizenToken = cLogin.body.data.token;
 
     const oLogin = await request(app).post('/api/auth/login').send({ email: 'admin@civicconnect.gov.in', password: 'Admin@123' });
@@ -140,7 +140,7 @@ describe('Advanced Image Authenticity & Civic Evidence Verification Engine', () 
           syntheticIndicators: [],
           visualRealismScore: 75,
           reasoningSummary: 'Compression artifact check',
-          model: 'gemini-3.6-flash',
+          model: 'qwen/qwen3.8-27b',
           analyzedAt: new Date(),
         },
         civicRelevance: {

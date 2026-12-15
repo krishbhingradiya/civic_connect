@@ -5,6 +5,7 @@ import {
   getMunicipalityChallenges,
   getMunicipalityChallengeById,
   validateMunicipalityChallenge,
+  reviewMunicipalityResolution,
   forwardOutsideJurisdictionChallenge,
   allocateChallengeToFieldWorker,
   getMunicipalityFieldWorkers,
@@ -35,6 +36,7 @@ router.get('/challenges', getMunicipalityChallenges);
 router.get('/field-workers', getMunicipalityFieldWorkers);
 router.get('/challenges/:id', getMunicipalityChallengeById);
 router.post('/challenges/:id/validate', validateMunicipalityChallenge);
+router.post('/challenges/:id/review-resolution', reviewMunicipalityResolution);
 router.post('/challenges/:id/forward', forwardOutsideJurisdictionChallenge);
 router.post('/challenges/:id/allocate', allocateChallengeToFieldWorker);
 

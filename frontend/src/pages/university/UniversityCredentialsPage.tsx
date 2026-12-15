@@ -17,8 +17,10 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function UniversityCredentialsPage() {
+  const toast = useToast();
   const [users, setUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -70,7 +72,7 @@ export default function UniversityCredentialsPage() {
         loadCredentials();
       }
     } catch (err: any) {
-      alert('Failed to issue credential');
+      toast.error('Failed to issue credential');
     }
   };
 
@@ -84,7 +86,7 @@ export default function UniversityCredentialsPage() {
         loadCredentials();
       }
     } catch (err: any) {
-      alert('Failed to update account status');
+      toast.error('Failed to update account status');
     }
   };
 

@@ -6,6 +6,7 @@ import {
   getFieldWorkerChallenges,
   getFieldWorkerChallengeById,
   startWorkOnFieldChallenge,
+  submitFieldProgress,
   submitFieldChallengeResolution,
   submitFieldVerification,
   getBeforeAfterRecords,
@@ -34,10 +35,11 @@ router.get('/dashboard', getFieldWorkerDashboard);
 router.get('/challenges', getFieldWorkerChallenges);
 router.get('/challenges/:id', getFieldWorkerChallengeById);
 router.post('/challenges/:id/start-work', startWorkOnFieldChallenge);
+router.post('/challenges/:id/progress', upload.any(), submitFieldProgress);
 router.post('/challenges/:id/resolution', upload.any(), submitFieldChallengeResolution);
 
 // 3. Field Verification
-router.post('/verification', submitFieldVerification);
+router.post('/verification', upload.any(), submitFieldVerification);
 
 // 4. Before / After Records
 router.get('/before-after', getBeforeAfterRecords);

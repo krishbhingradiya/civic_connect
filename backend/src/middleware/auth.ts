@@ -17,6 +17,48 @@ interface JwtPayload {
   role: UserRole;
 }
 
+const USER_CACHE_TTL_MS = 15_000;
+const USER_CACHE_MAX_SIZE = 500;
+const authUserCache = new Map<string, { user: IUser; expiresAt: number }>();
+
+/**
+ * Invalidates the short-lived auth user cache after profile, password, or status changes.
+ */
+export function invalidateUserCache(userId: string) {
+  authUserCache.delete(userId);
+}
+
+async function findActiveUserById(userId: string): Promise<IUser | null> {
+  const useCache = env.NODE_ENV !== 'test';
+  const now = Date.now();
+
+  if (useCache) {
+    const cached = authUserCache.get(userId);
+    if (cached && cached.expiresAt > now) {
+      return cached.user;
+    }
+    if (cached) {
+      authUserCache.delete(userId);
+    }
+  }
+
+  const user = (await User.findById(userId).lean()) as IUser | null;
+  if (!user || !user.isActive) {
+    authUserCache.delete(userId);
+    return null;
+  }
+
+  if (useCache) {
+    if (authUserCache.size >= USER_CACHE_MAX_SIZE) {
+      const oldestKey = authUserCache.keys().next().value;
+      if (oldestKey) authUserCache.delete(oldestKey);
+    }
+    authUserCache.set(userId, { user, expiresAt: now + USER_CACHE_TTL_MS });
+  }
+
+  return user;
+}
+
 export async function authenticate(
   req: Request,
   res: Response,
@@ -37,8 +79,8 @@ export async function authenticate(
     const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
 
-    const user = await User.findById(decoded.userId).select('+password');
-    if (!user || !user.isActive) {
+    const user = await findActiveUserById(decoded.userId);
+    if (!user) {
       return res.status(401).json({
         success: false,
         error: {
@@ -81,8 +123,8 @@ export async function optionalAuthenticate(
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.split(' ')[1];
       const decoded = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
-      const user = await User.findById(decoded.userId);
-      if (user && user.isActive) {
+      const user = await findActiveUserById(decoded.userId);
+      if (user) {
         req.user = user;
       }
     }

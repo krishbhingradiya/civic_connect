@@ -26,9 +26,11 @@ import {
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
 import { useSocket } from '../../context/SocketContext';
+import { useToast } from '../../context/ToastContext';
 
 export default function MunicipalityChallengesPage() {
   const { socket } = useSocket();
+  const toast = useToast();
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<string>('All');
   const [challenges, setChallenges] = useState<any[]>([]);
@@ -200,7 +202,7 @@ export default function MunicipalityChallengesPage() {
   const handleAssignDepartment = async () => {
     if (!selectedChallenge) return;
     if (!assignedDepartment || assignedDepartment === 'Not Assigned') {
-      alert('Please select an authorized municipal department to assign.');
+      toast.warning('Please select an authorized municipal department to assign.');
       return;
     }
 
@@ -215,6 +217,7 @@ export default function MunicipalityChallengesPage() {
 
       if (res.data.success) {
         setValidationSuccess(`Department assigned: ${assignedDepartment}. Status updated to VALIDATED.`);
+        toast.success(`Department assigned: ${assignedDepartment}.`);
         try {
           const fresh = await apiClient.get(`/municipality/challenges/${selectedChallenge.id}`);
           if (fresh.data.success && fresh.data.data) {
@@ -226,7 +229,7 @@ export default function MunicipalityChallengesPage() {
         fetchChallenges();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setActionLoading(false);
     }
@@ -234,9 +237,17 @@ export default function MunicipalityChallengesPage() {
 
   const handleAllocateToFieldWorker = async () => {
     if (!selectedChallenge) return;
-    const worker = fieldWorkersList.find((w) => w.id === selectedWorkerId || w._id === selectedWorkerId) || fieldWorkersList[0];
+    const targetDept = (assignedDepartment || selectedChallenge.department || '').toLowerCase();
+    const deptMatched = fieldWorkersList.filter((w) => {
+      const wd = (w.department || '').toLowerCase();
+      return targetDept && (wd === targetDept || wd.includes(targetDept) || targetDept.includes(wd));
+    });
+    const availableWorkers = deptMatched.length > 0 ? deptMatched : fieldWorkersList;
+    const worker =
+      availableWorkers.find((w) => w.id === selectedWorkerId || w._id === selectedWorkerId) ||
+      availableWorkers[0];
     if (!worker) {
-      alert('Please select a field worker from the list.');
+      toast.warning('Please select a field worker from the list.');
       return;
     }
 
@@ -246,7 +257,7 @@ export default function MunicipalityChallengesPage() {
       const res = await apiClient.post(`/municipality/challenges/${selectedChallenge.id}/allocate`, {
         workerId: worker.id || worker._id,
         workerName: worker.name,
-        department: worker.department || assignedDepartment,
+        department: assignedDepartment || selectedChallenge.department || worker.department,
         instructions:
           workerInstructions ||
           `Urgent resolution mandated for "${selectedChallenge.problem || selectedChallenge.title}". Conduct on-site inspection and capture live geotagged proof.`,
@@ -254,6 +265,7 @@ export default function MunicipalityChallengesPage() {
 
       if (res.data.success) {
         setAllocateSuccess(`Assigned to ${worker.name} (${worker.badgeNumber || worker.badge || 'FW'}). Complaint status updated to ASSIGNED.`);
+        toast.success(`Assigned to ${worker.name}.`);
         // Reload fresh case file
         try {
           const fresh = await apiClient.get(`/municipality/challenges/${selectedChallenge.id}`);
@@ -266,7 +278,7 @@ export default function MunicipalityChallengesPage() {
         fetchChallenges();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setActionLoading(false);
     }
@@ -275,7 +287,7 @@ export default function MunicipalityChallengesPage() {
   const handleValidateChallenge = async (decision: string) => {
     if (!selectedChallenge) return;
     if (decision !== 'Department Assigned' && (!validationRemarks || validationRemarks.trim().length < 5)) {
-      alert('Formal municipal remarks (minimum 5 characters) are required for audit compliance.');
+      toast.warning('Formal municipal remarks (minimum 5 characters) are required for audit compliance.');
       return;
     }
 
@@ -290,6 +302,7 @@ export default function MunicipalityChallengesPage() {
 
       if (res.data.success) {
         setValidationSuccess(`Challenge successfully updated with decision: ${decision}`);
+        toast.success(`Decision recorded: ${decision}`);
         try {
           const fresh = await apiClient.get(`/municipality/challenges/${selectedChallenge.id}`);
           if (fresh.data.success && fresh.data.data) {
@@ -302,7 +315,7 @@ export default function MunicipalityChallengesPage() {
         fetchChallenges();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setActionLoading(false);
     }
@@ -319,12 +332,13 @@ export default function MunicipalityChallengesPage() {
 
       if (res.data.success) {
         setValidationSuccess(`Challenge formally forwarded to ${targetAuthority}`);
+        toast.success(`Forwarded to ${targetAuthority}`);
         setSelectedChallenge(res.data.data);
         setShowEscalationModal(false);
         fetchChallenges();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setActionLoading(false);
     }
@@ -1102,16 +1116,33 @@ export default function MunicipalityChallengesPage() {
                               Select Designated Field Worker <span className="text-rose-500">*</span>
                             </label>
                             <select
-                              value={selectedWorkerId}
+                              value={(() => {
+                                const targetDept = (assignedDepartment || selectedChallenge.department || '').toLowerCase();
+                                const deptMatched = fieldWorkersList.filter((w) => {
+                                  const wd = (w.department || '').toLowerCase();
+                                  return targetDept && (wd === targetDept || wd.includes(targetDept) || targetDept.includes(wd));
+                                });
+                                const list = deptMatched.length > 0 ? deptMatched : fieldWorkersList;
+                                const exists = list.some((w) => (w.id || w._id) === selectedWorkerId);
+                                return exists ? selectedWorkerId : (list[0]?.id || list[0]?._id || '');
+                              })()}
                               onChange={(e) => setSelectedWorkerId(e.target.value)}
                               disabled={actionLoading}
                               className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 focus:outline-none focus:ring-1 focus:ring-blue-900 text-xs bg-white font-medium"
                             >
-                              {fieldWorkersList.map((w) => (
-                                <option key={w.id || w._id} value={w.id || w._id}>
-                                  {w.name} ({w.badgeNumber || w.badge || 'FW'}) — {w.department} | {w.status} (Active Tasks: {w.activeTasks ?? 0})
-                                </option>
-                              ))}
+                              {(() => {
+                                const targetDept = (assignedDepartment || selectedChallenge.department || '').toLowerCase();
+                                const deptMatched = fieldWorkersList.filter((w) => {
+                                  const wd = (w.department || '').toLowerCase();
+                                  return targetDept && (wd === targetDept || wd.includes(targetDept) || targetDept.includes(wd));
+                                });
+                                const list = deptMatched.length > 0 ? deptMatched : fieldWorkersList;
+                                return list.map((w) => (
+                                  <option key={w.id || w._id} value={w.id || w._id}>
+                                    {w.name} ({w.badgeNumber || w.badge || 'FW'}) — {w.department} | {w.status} (Active Tasks: {w.activeTasks ?? 0})
+                                  </option>
+                                ));
+                              })()}
                             </select>
                           </div>
 

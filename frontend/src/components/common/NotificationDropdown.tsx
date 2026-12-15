@@ -2,10 +2,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Bell, Check, Clock, ExternalLink } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { apiClient } from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
 import { NotificationItem } from '../../types';
 
 export default function NotificationDropdown() {
+  const { isAuthenticated } = useAuth();
   const { socket } = useSocket();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -13,15 +15,15 @@ export default function NotificationDropdown() {
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    loadNotifications();
-
-    if (socket) {
-      socket.on('notification:new', (notif: NotificationItem) => {
-        setNotifications((prev) => [notif, ...prev]);
-        setUnreadCount((prev) => prev + 1);
-      });
+    if (isAuthenticated) {
+      loadNotifications();
+    } else {
+      setNotifications([]);
+      setUnreadCount(0);
     }
+  }, [isAuthenticated]);
 
+  useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
         setIsOpen(false);
@@ -29,6 +31,20 @@ export default function NotificationDropdown() {
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleNewNotification = (notif: NotificationItem) => {
+      setNotifications((prev) => [notif, ...prev]);
+      setUnreadCount((prev) => prev + 1);
+    };
+
+    socket.on('notification:new', handleNewNotification);
+    return () => {
+      socket.off('notification:new', handleNewNotification);
+    };
   }, [socket]);
 
   const loadNotifications = async () => {
@@ -53,11 +69,25 @@ export default function NotificationDropdown() {
     }
   };
 
+  const markOneRead = async (id: string) => {
+    const target = notifications.find((n) => n._id === id);
+    if (!target || target.isRead || (target as any).read) return;
+    setNotifications((prev) =>
+      prev.map((n) => (n._id === id ? { ...n, isRead: true, read: true } : n))
+    );
+    setUnreadCount((prev) => Math.max(0, prev - 1));
+    try {
+      await apiClient.patch(`/notifications/${id}/read`);
+    } catch {
+      // Ignore transient errors
+    }
+  };
+
   return (
     <div className="relative" ref={dropdownRef}>
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="relative p-2 text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors border border-slate-200 shadow-2xs flex items-center justify-center"
+        className="relative p-2 text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors border border-slate-200 shadow-2xs flex items-center justify-center cursor-pointer"
         aria-label="Notifications"
       >
         <Bell size={17} className="text-slate-700" />
@@ -69,7 +99,7 @@ export default function NotificationDropdown() {
       </button>
 
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-lg shadow-xl border border-slate-200 z-50 overflow-hidden text-slate-800 text-xs">
+        <div className="absolute right-0 mt-2 w-80 sm:w-96 max-w-[calc(100vw-1.5rem)] bg-white rounded-lg shadow-xl border border-slate-200 z-50 overflow-hidden text-slate-800 text-xs">
           <div className="bg-[#0a2540] text-white px-4 py-3 flex items-center justify-between">
             <span className="font-bold text-sm">Notifications & Alerts</span>
             {unreadCount > 0 && (
@@ -89,13 +119,16 @@ export default function NotificationDropdown() {
                 <p>No notifications yet</p>
               </div>
             ) : (
-              notifications.map((n) => (
-                <div
-                  key={n._id}
-                  className={`p-3.5 hover:bg-slate-50 transition-colors ${
-                    !n.isRead ? 'bg-blue-50/50 font-medium' : ''
-                  }`}
-                >
+              notifications.map((n) => {
+                const isItemRead = Boolean(n.isRead || (n as any).read);
+                return (
+                  <div
+                    key={n._id}
+                    onClick={() => markOneRead(n._id)}
+                    className={`p-3.5 hover:bg-slate-50 transition-colors cursor-pointer ${
+                      !isItemRead ? 'bg-blue-50/50 font-medium' : ''
+                    }`}
+                  >
                   <div className="flex items-start justify-between gap-2">
                     <p className="font-semibold text-slate-900 text-xs">{n.title}</p>
                     <span className="text-[10px] text-slate-400 shrink-0 flex items-center gap-0.5">
@@ -114,8 +147,9 @@ export default function NotificationDropdown() {
                       <ExternalLink size={10} />
                     </Link>
                   )}
-                </div>
-              ))
+                  </div>
+                );
+              })
             )}
           </div>
         </div>

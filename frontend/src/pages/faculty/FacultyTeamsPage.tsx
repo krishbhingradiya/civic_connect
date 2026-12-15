@@ -19,9 +19,11 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function FacultyTeamsPage() {
   const navigate = useNavigate();
+  const toast = useToast();
   const [teams, setTeams] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'all' | 'Active' | 'Forming' | 'Completed'>('all');
@@ -77,7 +79,7 @@ export default function FacultyTeamsPage() {
         setSelectedTeam({ ...selectedTeam, members: updatedMembers });
       }
     } catch (err) {
-      alert('Failed to update task.');
+      toast.error('Failed to update task.');
     } finally {
       setUpdatingTask(false);
     }

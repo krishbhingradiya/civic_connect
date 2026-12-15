@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import KPIStatCard from '../common/KPIStatCard';
 import StatusBadge from '../common/StatusBadge';
 import PriorityBadge from '../common/PriorityBadge';
@@ -42,6 +43,7 @@ import { Complaint } from '../../types';
 export default function FieldOfficerDashboard() {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const toast = useToast();
   const [tasks, setTasks] = useState<Complaint[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedTask, setSelectedTask] = useState<Complaint | null>(null);
@@ -97,7 +99,7 @@ export default function FieldOfficerDashboard() {
         loadTasks();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     }
   };
 
@@ -129,7 +131,7 @@ export default function FieldOfficerDashboard() {
         loadTasks();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setIsSubmittingResolution(false);
     }
@@ -263,7 +265,7 @@ export default function FieldOfficerDashboard() {
           <div className="flex flex-wrap items-center gap-3">
             <span className="font-semibold text-slate-800 flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-blue-600" />
-              Officer: {user?.name || 'Er. Rajesh Patel'} ({user?.badgeNumber || 'GOV-FO-PWD-101'})
+              Officer: {user?.name || 'Field Officer'} ({user?.badgeNumber || 'N/A'})
             </span>
             <span className="text-slate-300 hidden sm:inline">|</span>
             <span className="text-slate-600">
@@ -837,10 +839,18 @@ export default function FieldOfficerDashboard() {
                     <span>Remediation Proof Submitted!</span>
                   </div>
                   <p>
-                    AI Verification Status: <strong className="uppercase">{aiVerificationResult.status}</strong> (
-                    {Math.round(aiVerificationResult.confidence * 100)}% Confidence)
+                    AI Advisory Status: <strong className="uppercase">{aiVerificationResult.status}</strong> (
+                    {Math.round((aiVerificationResult.confidence || 0) * 100)}% Confidence)
                   </p>
                   <p className="italic text-slate-600">"{aiVerificationResult.reasoning}"</p>
+                  {Array.isArray(aiVerificationResult.remainingProblems) && aiVerificationResult.remainingProblems.length > 0 && (
+                    <p className="text-amber-800 font-medium">
+                      Remaining checks: {aiVerificationResult.remainingProblems.join('; ')}
+                    </p>
+                  )}
+                  <p className="text-[10px] text-slate-500">
+                    Advisory only — final closure remains subject to citizen confirmation.
+                  </p>
                 </div>
                 <button
                   onClick={() => setSelectedTask(null)}

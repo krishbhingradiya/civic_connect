@@ -6,7 +6,7 @@ import mongoSanitize from 'express-mongo-sanitize';
 import path from 'path';
 import fs from 'fs';
 
-import { env } from './config/env';
+import { env, isAllowedCorsOrigin } from './config/env';
 import { errorHandler } from './middleware/errorHandler';
 
 // Route Imports
@@ -30,11 +30,15 @@ import corporatePartnerRoutes from './routes/corporatePartnerRoutes';
 import municipalityRoutes from './routes/municipalityRoutes';
 import fieldWorkerRoutes from './routes/fieldWorkerRoutes';
 import { authenticate } from './middleware/auth';
+import { requireAdmin } from './middleware/roles';
 import { downloadFacultyReportPdf } from './controllers/facultyController';
 import { requestTelemetryMiddleware, metricsRegistry } from './middleware/observability';
 import { pingDatabase } from './config/database';
 
 const app = express();
+
+// Trust first reverse proxy (Render, Vercel, Docker/Nginx) for accurate req.ip & rate limiting
+app.set('trust proxy', 1);
 
 // Request Telemetry & Latency Tracking Middleware (First in chain)
 app.use(requestTelemetryMiddleware);
@@ -50,25 +54,10 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin) return callback(null, true);
-      const allowedStatic = [
-        env.FRONTEND_URL,
-        'http://localhost:5173',
-        'http://127.0.0.1:5173',
-        'http://localhost:3000',
-        'http://127.0.0.1:3000',
-      ];
-      if (
-        env.NODE_ENV === 'development' ||
-        allowedStatic.includes(origin) ||
-        origin.includes('localhost') ||
-        origin.includes('127.0.0.1') ||
-        origin.includes('.onrender.com') ||
-        origin.includes('.vercel.app')
-      ) {
+      if (isAllowedCorsOrigin(origin)) {
         return callback(null, true);
       }
-      return callback(null, true);
+      return callback(new Error('Origin not allowed by CORS policy'));
     },
     credentials: true,
   })
@@ -174,8 +163,8 @@ const readinessHandler = async (_req: express.Request, res: express.Response) =>
 app.get('/ready', readinessHandler);
 app.get('/api/ready', readinessHandler);
 
-// 3. Operational Telemetry & Metrics (Sanitized, no sensitive secrets or PII)
-app.get('/api/metrics', (_req, res) => {
+// 3. Operational Telemetry & Metrics (Restricted strictly to Municipal & Super Admins)
+app.get('/api/metrics', authenticate, requireAdmin, (_req, res) => {
   res.json({
     success: true,
     metrics: metricsRegistry.getSnapshot(),

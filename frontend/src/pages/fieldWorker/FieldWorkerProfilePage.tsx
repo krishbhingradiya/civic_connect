@@ -23,20 +23,20 @@ export default function FieldWorkerProfilePage() {
   const { user } = useAuth();
 
   const [profile, setProfile] = useState<any>({
-    name: 'Er. Rajesh Patel',
-    designation: 'Senior Field Inspection Officer',
-    badgeNumber: 'GOV-FO-PWD-101',
-    employeeId: 'EMP-ANAND-2018-094',
-    department: 'Public Works & Municipal Engineering (Roads & Bridges)',
-    municipality: 'Anand Municipal Corporation (ULB)',
-    officialEmail: 'officer.rajesh@civicconnect.gov.in',
-    officialContact: '+91 98351 04921',
-    assignedArea: 'Ward 1 to 14 (Anand City Jurisdiction)',
-    supervisor: 'Shri Jayeshbhai Trivedi (Chief Municipal Officer)',
-    activeAssignments: 35,
-    joinedYear: '2018',
-    dutyShift: 'Day Shift (08:00 AM – 05:00 PM)',
-    gpsSyncStatus: 'Connected (High Accuracy Geolocation Active)',
+    name: user?.name || 'Field Worker',
+    designation: user?.designation || 'Field Officer',
+    badgeNumber: user?.badgeNumber || 'N/A',
+    employeeId: user?._id || '',
+    department: user?.department?.name || 'Assigned Department',
+    municipality: 'Municipal Corporation',
+    officialEmail: user?.email || '',
+    officialContact: user?.phone || '',
+    assignedArea: user?.ward?.name || 'Municipal Jurisdiction',
+    supervisor: 'Municipal Administration',
+    activeAssignments: 0,
+    joinedYear: '',
+    dutyShift: 'Day Shift',
+    gpsSyncStatus: 'Connected',
   });
 
   const [loading, setLoading] = useState(true);

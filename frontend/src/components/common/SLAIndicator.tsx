@@ -62,7 +62,7 @@ export default function SLAIndicator({ slaState, deadline, size = 'md' }: SLAInd
       </span>
       {deadline && (
         <span className="text-[10px] text-slate-500 font-mono hidden sm:inline">
-          Due: {new Date(deadline).toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+          {t('common.dueLabel')}: {new Date(deadline).toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
         </span>
       )}
     </div>

@@ -30,10 +30,12 @@ import {
   Wrench,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 import { AdminCredentialRecord, CredentialSummary } from '../../types';
 
 export default function CredentialManagementPage() {
   const { t } = useTranslation();
+  const toast = useToast();
 
   // Summary State
   const [summary, setSummary] = useState<CredentialSummary>({
@@ -288,7 +290,7 @@ export default function CredentialManagementPage() {
         loadData();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setEditSubmitting(false);
     }
@@ -318,7 +320,7 @@ export default function CredentialManagementPage() {
         loadData();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     }
   };
 
@@ -333,7 +335,7 @@ export default function CredentialManagementPage() {
         loadData();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     }
   };
 

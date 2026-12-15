@@ -16,38 +16,56 @@ export default function MapPage() {
   const [showHotspots, setShowHotspots] = useState(true);
   const [loading, setLoading] = useState(true);
 
+  // Load semi-static GIS overlays (wards + hotspots) once on mount
   useEffect(() => {
-    loadMapData();
-  }, [category, status]);
-
-  const loadMapData = async () => {
-    setLoading(true);
-    try {
-      let complaintUrl = '/map/complaints?';
-      if (category) complaintUrl += `category=${category}&`;
-      if (status) complaintUrl += `status=${status}&`;
-
-      const [complaintsRes, wardsRes, hotspotsRes] = await Promise.all([
-        apiClient.get(complaintUrl),
-        apiClient.get('/map/wards'),
-        apiClient.get('/map/hotspots'),
-      ]);
-
-      if (complaintsRes.data.success) {
-        setComplaints(complaintsRes.data.data?.features || []);
+    const controller = new AbortController();
+    async function loadOverlays() {
+      try {
+        const [wardsRes, hotspotsRes] = await Promise.all([
+          apiClient.get('/map/wards', { signal: controller.signal }),
+          apiClient.get('/map/hotspots', { signal: controller.signal }),
+        ]);
+        if (wardsRes.data.success) setWards(wardsRes.data.data?.features || []);
+        if (hotspotsRes.data.success) setHotspots(hotspotsRes.data.data || []);
+      } catch (e: any) {
+        if (e?.name !== 'CanceledError' && e?.code !== 'ERR_CANCELED') {
+          console.warn('Map overlay loading error');
+        }
       }
-      if (wardsRes.data.success) {
-        setWards(wardsRes.data.data?.features || []);
-      }
-      if (hotspotsRes.data.success) {
-        setHotspots(hotspotsRes.data.data || []);
-      }
-    } catch (e) {
-      console.warn('Map data loading error');
-    } finally {
-      setLoading(false);
     }
-  };
+    loadOverlays();
+    return () => controller.abort();
+  }, []);
+
+  // Load filtered complaint markers independently when filters change
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadComplaints() {
+      setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (category) params.set('category', category);
+        if (status) params.set('status', status);
+        const queryString = params.toString();
+        const complaintUrl = queryString ? `/map/complaints?${queryString}` : '/map/complaints';
+
+        const complaintsRes = await apiClient.get(complaintUrl, { signal: controller.signal });
+        if (complaintsRes.data.success) {
+          setComplaints(complaintsRes.data.data?.features || []);
+        }
+      } catch (e: any) {
+        if (e?.name !== 'CanceledError' && e?.code !== 'ERR_CANCELED') {
+          console.warn('Map data loading error');
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      }
+    }
+    loadComplaints();
+    return () => controller.abort();
+  }, [category, status]);
 
   return (
     <div className="gov-container py-6 space-y-6">
@@ -59,7 +77,7 @@ export default function MapPage() {
             <span>{t('nav.cityMap')}</span>
           </h1>
           <p className="text-xs text-slate-600">
-            Public transparency GIS mapping of municipal grievances, ward boundaries, and hotspots.
+            {t('mapPage.subtitle')}
           </p>
         </div>
 
@@ -96,7 +114,7 @@ export default function MapPage() {
               showWards ? 'bg-blue-900 text-white border-blue-900' : 'bg-white text-slate-700 border-slate-300'
             }`}
           >
-            Wards Layer
+            {t('mapPage.wardsLayer')}
           </button>
 
           <button
@@ -105,7 +123,7 @@ export default function MapPage() {
               showHotspots ? 'bg-red-700 text-white border-red-700' : 'bg-white text-slate-700 border-slate-300'
             }`}
           >
-            Hotspots Layer
+            {t('mapPage.hotspotsLayer')}
           </button>
         </div>
       </div>

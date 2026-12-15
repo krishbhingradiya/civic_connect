@@ -1,6 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Building2, Shield, Phone, Mail, Award } from 'lucide-react';
+import { Building2, Phone, Mail } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 export default function GovernmentFooter() {
@@ -8,27 +8,6 @@ export default function GovernmentFooter() {
 
   return (
     <footer className="bg-[#071a2e] text-slate-300 text-xs border-t border-slate-700/60 mt-16">
-      {/* Top Banner */}
-      <div className="bg-[#051322] py-4 border-b border-slate-800">
-        <div className="gov-container flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Award className="text-amber-400" size={24} />
-            <div>
-              <p className="font-bold text-white text-xs sm:text-sm">
-                Smart India Hackathon (SIH 2026) Prototype
-              </p>
-              <p className="text-[11px] text-slate-400">
-                Problem Statement CHA-195: Crowdsourced Civic Issue Reporting and Resolution System
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 text-[11px] text-emerald-400 bg-emerald-950/50 px-3 py-1 rounded border border-emerald-500/20">
-            <Shield size={14} />
-            <span>Encrypted & Verified Digital Redressal</span>
-          </div>
-        </div>
-      </div>
-
       {/* Main Footer Links */}
       <div className="gov-container py-10 grid grid-cols-1 md:grid-cols-4 gap-8">
         {/* Col 1: About Platform */}
@@ -63,12 +42,12 @@ export default function GovernmentFooter() {
             {t('footer.municipalLinks')}
           </h4>
           <ul className="space-y-1.5 text-[11px] text-slate-400">
-            <li>Public Works Department (PWD)</li>
-            <li>Solid Waste Management & Sanitation</li>
-            <li>Electrical & Street Lighting</li>
-            <li>Water Supply & Distribution</li>
-            <li>Drainage & Stormwater Sewerage</li>
-            <li>Parks, Gardens & Horticulture</li>
+            <li>{t('footer.deptPwd')}</li>
+            <li>{t('footer.deptSanitation')}</li>
+            <li>{t('footer.deptLighting')}</li>
+            <li>{t('footer.deptWater')}</li>
+            <li>{t('footer.deptDrainage')}</li>
+            <li>{t('footer.deptParks')}</li>
           </ul>
         </div>
 

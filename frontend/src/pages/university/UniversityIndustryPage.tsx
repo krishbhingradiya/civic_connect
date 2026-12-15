@@ -13,8 +13,10 @@ import {
   Award,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function UniversityIndustryPage() {
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'matches' | 'requests'>('matches');
   const [matches, setMatches] = useState<any[]>([]);
   const [requests, setRequests] = useState<any[]>([]);
@@ -58,7 +60,7 @@ export default function UniversityIndustryPage() {
         loadData();
       }
     } catch (err: any) {
-      alert('Failed to send collaboration request');
+      toast.error('Failed to send collaboration request');
     }
   };
 

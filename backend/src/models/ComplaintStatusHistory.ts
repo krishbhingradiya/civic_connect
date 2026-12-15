@@ -8,6 +8,9 @@ export interface IComplaintStatusHistory extends Document {
   changedBy: mongoose.Types.ObjectId;
   note?: string;
   evidencePhoto?: string;
+  evidenceMedia?: string[];
+  milestone?: string;
+  progressPercent?: number;
   createdAt: Date;
 }
 
@@ -34,6 +37,13 @@ const complaintStatusHistorySchema = new Schema<IComplaintStatusHistory>(
     },
     note: String,
     evidencePhoto: String,
+    evidenceMedia: [String],
+    milestone: String,
+    progressPercent: {
+      type: Number,
+      min: 0,
+      max: 100,
+    },
   },
   {
     timestamps: true,

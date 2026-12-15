@@ -28,6 +28,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import { apiClient } from '../../api/client';
 import KPIStatCard from '../../components/common/KPIStatCard';
 import PriorityBadge from '../../components/common/PriorityBadge';
@@ -37,6 +38,7 @@ import SLAIndicator from '../../components/common/SLAIndicator';
 export default function FacultyDashboardPage() {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const toast = useToast();
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
@@ -193,7 +195,7 @@ export default function FacultyDashboardPage() {
         setIsSubmittingProof(false);
       }, 700);
     } catch (err) {
-      alert('Failed to submit resolution proof');
+      toast.error('Failed to submit resolution proof');
       setIsSubmittingProof(false);
     }
   };
@@ -301,7 +303,7 @@ export default function FacultyDashboardPage() {
   const handleReviewSubmit = async () => {
     if (!selectedReview || !reviewAction) return;
     if (reviewAction === 'REQUEST REVISION' && !reviewComment.trim()) {
-      alert('A mentor comment explaining what needs to be changed is required when requesting revision.');
+      toast.warning('A mentor comment explaining what needs to be changed is required when requesting revision.');
       return;
     }
 
@@ -320,7 +322,7 @@ export default function FacultyDashboardPage() {
         loadDashboard();
       }
     } catch (err: any) {
-      alert('Failed to process submission review.');
+      toast.error('Failed to process submission review.');
     } finally {
       setSubmittingReview(false);
     }

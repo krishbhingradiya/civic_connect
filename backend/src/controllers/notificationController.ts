@@ -8,14 +8,19 @@ export async function getNotifications(req: Request, res: Response) {
     };
 
     let notifications = await Notification.find(userFilter)
+      .select('userId recipientUserId type title message complaintId complaintNumber isRead read actionUrl createdAt')
       .sort({ createdAt: -1 })
       .limit(50)
       .lean();
 
-    let unreadCount = await Notification.countDocuments({
-      ...userFilter,
-      $or: [{ isRead: false }, { read: false }],
-    });
+    // Only run an extra countDocuments query if the list is capped at 50 items
+    let unreadCount =
+      notifications.length < 50
+        ? notifications.filter((n: any) => !n.isRead && !n.read).length
+        : await Notification.countDocuments({
+            ...userFilter,
+            $or: [{ isRead: false }, { read: false }],
+          });
 
     // Provide mentor-scoped notifications if faculty mentor has no records yet
     if (notifications.length === 0 && (req as any).user?.role === 'faculty_mentor') {

@@ -1,57 +1,67 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 
-// Layouts
+// Layouts & Primary Landing Page (Eager for instant first paint)
 import CitizenLayout from './components/layout/CitizenLayout';
 import AdminLayout from './components/layout/AdminLayout';
-
-// Citizen Pages
-import HomePage from './pages/citizen/HomePage';
-import ReportPage from './pages/citizen/ReportPage';
-import TrackReportPage from './pages/citizen/TrackReportPage';
-import MyReportsPage from './pages/citizen/MyReportsPage';
-import IssueDetailPage from './pages/citizen/IssueDetailPage';
-import MapPage from './pages/citizen/MapPage';
-import ProfilePage from './pages/citizen/ProfilePage';
-
-// Auth Pages
-import LoginPage from './pages/auth/LoginPage';
-import RegisterPage from './pages/auth/RegisterPage';
-
-// Admin Pages
-import DashboardPage from './pages/admin/DashboardPage';
-import IssuesPage from './pages/admin/IssuesPage';
-import IssueDetailAdminPage from './pages/admin/IssueDetailAdminPage';
-import LiveMapPage from './pages/admin/LiveMapPage';
-import DepartmentsPage from './pages/admin/DepartmentsPage';
-import OfficersPage from './pages/admin/OfficersPage';
-import AnalyticsPage from './pages/admin/AnalyticsPage';
-import CredentialManagementPage from './pages/admin/CredentialManagementPage';
-
-// Municipality Admin Portal Layout & Pages
 import MunicipalityAdminLayout from './components/layout/MunicipalityAdminLayout';
-import MunicipalityDashboardPage from './pages/municipality/MunicipalityDashboardPage';
-import MunicipalityChallengesPage from './pages/municipality/MunicipalityChallengesPage';
-import MunicipalityMapPage from './pages/municipality/MunicipalityMapPage';
-import MunicipalityProjectsPage from './pages/municipality/MunicipalityProjectsPage';
-import MunicipalityAnalyticsPage from './pages/municipality/MunicipalityAnalyticsPage';
-import MunicipalityReportsPage from './pages/municipality/MunicipalityReportsPage';
-import MunicipalityProfilePage from './pages/municipality/MunicipalityProfilePage';
-
-// Government Field Worker Portal Layout & Pages
 import FieldWorkerLayout from './components/layout/FieldWorkerLayout';
-import FieldWorkerDashboardPage from './pages/fieldWorker/FieldWorkerDashboardPage';
-import FieldWorkerChallengesPage from './pages/fieldWorker/FieldWorkerChallengesPage';
-import FieldWorkerChallengeDetailPage from './pages/fieldWorker/FieldWorkerChallengeDetailPage';
-import FieldWorkerVerificationPage from './pages/fieldWorker/FieldWorkerVerificationPage';
-import FieldWorkerBeforeAfterPage from './pages/fieldWorker/FieldWorkerBeforeAfterPage';
-import FieldWorkerProjectsPage from './pages/fieldWorker/FieldWorkerProjectsPage';
-import FieldWorkerProjectDetailPage from './pages/fieldWorker/FieldWorkerProjectDetailPage';
-import FieldWorkerMapPage from './pages/fieldWorker/FieldWorkerMapPage';
-import FieldWorkerReportsPage from './pages/fieldWorker/FieldWorkerReportsPage';
-import FieldWorkerActivityPage from './pages/fieldWorker/FieldWorkerActivityPage';
-import FieldWorkerProfilePage from './pages/fieldWorker/FieldWorkerProfilePage';
+import HomePage from './pages/citizen/HomePage';
+
+// Lazy-Loaded Citizen Pages
+const ReportPage = lazy(() => import('./pages/citizen/ReportPage'));
+const TrackReportPage = lazy(() => import('./pages/citizen/TrackReportPage'));
+const MyReportsPage = lazy(() => import('./pages/citizen/MyReportsPage'));
+const IssueDetailPage = lazy(() => import('./pages/citizen/IssueDetailPage'));
+const MapPage = lazy(() => import('./pages/citizen/MapPage'));
+const ProfilePage = lazy(() => import('./pages/citizen/ProfilePage'));
+
+// Lazy-Loaded Auth & System Notice Pages
+const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
+const RegisterPage = lazy(() => import('./pages/auth/RegisterPage'));
+const PortalDeprecatedNotice = lazy(() => import('./pages/common/PortalDeprecatedNotice'));
+
+// Lazy-Loaded Admin Pages
+const DashboardPage = lazy(() => import('./pages/admin/DashboardPage'));
+const IssuesPage = lazy(() => import('./pages/admin/IssuesPage'));
+const IssueDetailAdminPage = lazy(() => import('./pages/admin/IssueDetailAdminPage'));
+const LiveMapPage = lazy(() => import('./pages/admin/LiveMapPage'));
+const DepartmentsPage = lazy(() => import('./pages/admin/DepartmentsPage'));
+const OfficersPage = lazy(() => import('./pages/admin/OfficersPage'));
+const AnalyticsPage = lazy(() => import('./pages/admin/AnalyticsPage'));
+const CredentialManagementPage = lazy(() => import('./pages/admin/CredentialManagementPage'));
+
+// Lazy-Loaded Municipality Admin Pages
+const MunicipalityDashboardPage = lazy(() => import('./pages/municipality/MunicipalityDashboardPage'));
+const MunicipalityChallengesPage = lazy(() => import('./pages/municipality/MunicipalityChallengesPage'));
+const MunicipalityMapPage = lazy(() => import('./pages/municipality/MunicipalityMapPage'));
+const MunicipalityProjectsPage = lazy(() => import('./pages/municipality/MunicipalityProjectsPage'));
+const MunicipalityAnalyticsPage = lazy(() => import('./pages/municipality/MunicipalityAnalyticsPage'));
+const MunicipalityReportsPage = lazy(() => import('./pages/municipality/MunicipalityReportsPage'));
+const MunicipalityProfilePage = lazy(() => import('./pages/municipality/MunicipalityProfilePage'));
+
+// Lazy-Loaded Government Field Worker Pages
+const FieldWorkerDashboardPage = lazy(() => import('./pages/fieldWorker/FieldWorkerDashboardPage'));
+const FieldWorkerChallengesPage = lazy(() => import('./pages/fieldWorker/FieldWorkerChallengesPage'));
+const FieldWorkerChallengeDetailPage = lazy(() => import('./pages/fieldWorker/FieldWorkerChallengeDetailPage'));
+const FieldWorkerVerificationPage = lazy(() => import('./pages/fieldWorker/FieldWorkerVerificationPage'));
+const FieldWorkerBeforeAfterPage = lazy(() => import('./pages/fieldWorker/FieldWorkerBeforeAfterPage'));
+const FieldWorkerProjectsPage = lazy(() => import('./pages/fieldWorker/FieldWorkerProjectsPage'));
+const FieldWorkerProjectDetailPage = lazy(() => import('./pages/fieldWorker/FieldWorkerProjectDetailPage'));
+const FieldWorkerMapPage = lazy(() => import('./pages/fieldWorker/FieldWorkerMapPage'));
+const FieldWorkerReportsPage = lazy(() => import('./pages/fieldWorker/FieldWorkerReportsPage'));
+const FieldWorkerActivityPage = lazy(() => import('./pages/fieldWorker/FieldWorkerActivityPage'));
+const FieldWorkerProfilePage = lazy(() => import('./pages/fieldWorker/FieldWorkerProfilePage'));
+
+function RouteLoader() {
+  return (
+    <div className="min-h-[50vh] flex flex-col items-center justify-center gap-2 text-xs text-slate-500 py-16">
+      <div className="w-6 h-6 border-2 border-blue-900 border-t-transparent rounded-full animate-spin" />
+      <span className="font-semibold">Loading portal view...</span>
+    </div>
+  );
+}
 
 function ProtectedRoute({ children, allowedRoles }: { children: React.ReactNode; allowedRoles?: string[] }) {
   const { user, isAuthenticated, isLoading } = useAuth();
@@ -77,7 +87,8 @@ function ProtectedRoute({ children, allowedRoles }: { children: React.ReactNode;
 
 export default function App() {
   return (
-    <Routes>
+    <Suspense fallback={<RouteLoader />}>
+      <Routes>
       {/* Citizen & Public Portal Routes */}
       <Route element={<CitizenLayout />}>
         <Route path="/" element={<HomePage />} />
@@ -131,28 +142,36 @@ export default function App() {
         <Route path="map" element={<LiveMapPage />} />
         <Route path="departments" element={<DepartmentsPage />} />
         <Route path="officers" element={<OfficersPage />} />
-        <Route path="credentials" element={<CredentialManagementPage />} />
+        <Route
+          path="credentials"
+          element={
+            <ProtectedRoute allowedRoles={['super_admin']}>
+              <CredentialManagementPage />
+            </ProtectedRoute>
+          }
+        />
         <Route path="analytics" element={<AnalyticsPage />} />
       </Route>
 
       {/* Government Super Admin Alias Route */}
       <Route path="/government/credentials" element={<Navigate to="/admin/credentials" replace />} />
 
-      {/* Disabled / Deprecated University & Industry Portals -> Redirect to Public Portal */}
-      <Route path="/university/*" element={<Navigate to="/" replace />} />
-      <Route path="/university" element={<Navigate to="/" replace />} />
-      <Route path="/faculty/*" element={<Navigate to="/" replace />} />
-      <Route path="/faculty" element={<Navigate to="/" replace />} />
-      <Route path="/industry-admin/*" element={<Navigate to="/" replace />} />
-      <Route path="/industry-admin" element={<Navigate to="/" replace />} />
-      <Route path="/industry/*" element={<Navigate to="/" replace />} />
-      <Route path="/industry" element={<Navigate to="/" replace />} />
-      <Route path="/student-lead/*" element={<Navigate to="/" replace />} />
-      <Route path="/student-lead" element={<Navigate to="/" replace />} />
-      <Route path="/csr/*" element={<Navigate to="/" replace />} />
-      <Route path="/csr" element={<Navigate to="/" replace />} />
-      <Route path="/corporate-partner/*" element={<Navigate to="/" replace />} />
-      <Route path="/corporate-partner" element={<Navigate to="/" replace />} />
+      {/* Explicit Retirement Notice for Deprecated University & Industry Portals */}
+      <Route path="/portal-deprecated" element={<PortalDeprecatedNotice />} />
+      <Route path="/university/*" element={<PortalDeprecatedNotice />} />
+      <Route path="/university" element={<PortalDeprecatedNotice />} />
+      <Route path="/faculty/*" element={<PortalDeprecatedNotice />} />
+      <Route path="/faculty" element={<PortalDeprecatedNotice />} />
+      <Route path="/industry-admin/*" element={<PortalDeprecatedNotice />} />
+      <Route path="/industry-admin" element={<PortalDeprecatedNotice />} />
+      <Route path="/industry/*" element={<PortalDeprecatedNotice />} />
+      <Route path="/industry" element={<PortalDeprecatedNotice />} />
+      <Route path="/student-lead/*" element={<PortalDeprecatedNotice />} />
+      <Route path="/student-lead" element={<PortalDeprecatedNotice />} />
+      <Route path="/csr/*" element={<PortalDeprecatedNotice />} />
+      <Route path="/csr" element={<PortalDeprecatedNotice />} />
+      <Route path="/corporate-partner/*" element={<PortalDeprecatedNotice />} />
+      <Route path="/corporate-partner" element={<PortalDeprecatedNotice />} />
 
       {/* Municipality Admin Portal (Strictly Municipal Admin & Super Admin) */}
       <Route
@@ -167,8 +186,8 @@ export default function App() {
         <Route path="dashboard" element={<MunicipalityDashboardPage />} />
         <Route path="challenges" element={<MunicipalityChallengesPage />} />
         <Route path="map" element={<MunicipalityMapPage />} />
-        <Route path="universities" element={<Navigate to="/municipality-admin/dashboard" replace />} />
-        <Route path="industry" element={<Navigate to="/municipality-admin/dashboard" replace />} />
+        <Route path="universities" element={<PortalDeprecatedNotice />} />
+        <Route path="industry" element={<PortalDeprecatedNotice />} />
         <Route path="projects" element={<MunicipalityProjectsPage />} />
         <Route path="analytics" element={<MunicipalityAnalyticsPage />} />
         <Route path="reports" element={<MunicipalityReportsPage />} />
@@ -203,5 +222,6 @@ export default function App() {
       {/* Fallback */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
   );
 }

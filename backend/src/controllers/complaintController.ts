@@ -9,10 +9,14 @@ import { ComplaintAssignment } from '../models/ComplaintAssignment';
 import { ComplaintComment } from '../models/ComplaintComment';
 import { CitizenVerification } from '../models/CitizenVerification';
 import { AIAnalysis } from '../models/AIAnalysis';
+import { ValidationToken } from '../models/ValidationToken';
 import { User } from '../models/User';
 import { generateComplaintId, generateTitle } from '../utils/complaintIdGenerator';
 import { calculateComplaintSLA } from '../utils/sla';
-import { routeComplaint, sendTargetedDepartmentNotifications } from '../services/routingService';
+import { routeComplaint } from '../services/routingService';
+import { transitionComplaintStatus, LifecycleError } from '../services/complaintLifecycleService';
+import { assignWorkerToComplaint } from '../services/assignmentService';
+import { routeComplaintToDepartment } from '../services/departmentRoutingService';
 import { checkForDuplicates, upvoteExistingComplaint } from '../services/duplicateService';
 import { calculatePriority } from '../services/priorityEngine';
 import { aiService } from '../ai/aiService';
@@ -22,6 +26,7 @@ import { createNotification, emitToRole, emitToUser, emitToDepartment } from '..
 import { logAuditAction } from '../middleware/audit';
 import { ComplaintCategory, ComplaintStatus, PhotoAsset } from '../types';
 import { mapComplaintCategory } from './fieldWorkerController';
+import { enrichDocsWithRefs } from '../utils/refCache';
 import {
   MAX_EVIDENCE_FILES,
   MAX_IMAGE_SIZE_BYTES,
@@ -31,11 +36,18 @@ import {
   ALLOWED_VIDEO_MIMES,
   ALLOWED_AUDIO_MIMES,
   parseVideoDurationFromBuffer,
+  validateImageBufferSignature,
+  computeDescriptionHash,
+  computeEvidenceHash,
+  computeLocationHash,
+  computeTitleHash,
+  computeTokenHash,
 } from '../utils/mediaValidator';
 
 export async function createComplaint(req: Request, res: Response) {
   try {
     const {
+      title: explicitTitle,
       description,
       category,
       subcategory,
@@ -51,34 +63,43 @@ export async function createComplaint(req: Request, res: Response) {
       problemSince,
     } = req.body;
 
-    // AI Assessment Security Gate Verification
-    if (!aiAssessmentToken) {
+    // AI Assessment Security Gate Verification (verify JWT & citizen ownership upfront)
+    if (!aiAssessmentToken || typeof aiAssessmentToken !== 'string') {
       return res.status(400).json({
         success: false,
         error: {
           code: 'AI_ASSESSMENT_REQUIRED',
-          message: 'AI quality and safety assessment must be completed before final report submission.',
+          message: 'Three-way AI consistency validation must pass before final complaint submission.',
         },
       });
     }
 
+    let decodedToken: any;
     try {
-      const decoded: any = jwt.verify(aiAssessmentToken, env.JWT_SECRET);
-      if (decoded.evidenceValid === false) {
+      decodedToken = jwt.verify(aiAssessmentToken, env.JWT_SECRET);
+      if (
+        !decodedToken?.jti ||
+        !decodedToken?.userId ||
+        decodedToken.userId !== req.user!._id.toString() ||
+        decodedToken.overallStatus !== 'PASS'
+      ) {
         return res.status(400).json({
           success: false,
           error: {
-            code: 'EVIDENCE_VALIDATION_FAILED',
-            message: 'Evidence validation failed. Please upload valid photographic evidence showing the civic issue.',
+            code: 'INVALID_AI_ASSESSMENT',
+            message: 'Validation token is invalid, unapproved, or does not belong to this citizen.',
           },
         });
       }
-    } catch (tokenErr) {
+    } catch (tokenErr: any) {
+      const isExpired = tokenErr?.name === 'TokenExpiredError';
       return res.status(400).json({
         success: false,
         error: {
-          code: 'INVALID_AI_ASSESSMENT',
-          message: 'AI assessment token is invalid or expired. Please re-run the assessment.',
+          code: isExpired ? 'VALIDATION_TOKEN_EXPIRED' : 'INVALID_AI_ASSESSMENT',
+          message: isExpired
+            ? 'Validation token has expired. Please re-run AI validation before submitting.'
+            : 'AI validation token is invalid. Please re-run the assessment.',
         },
       });
     }
@@ -177,9 +198,9 @@ export async function createComplaint(req: Request, res: Response) {
         }
 
         const mime = file.mimetype.toLowerCase();
-        const isImage = ALLOWED_IMAGE_MIMES.includes(mime);
-        const isVideo = ALLOWED_VIDEO_MIMES.includes(mime);
         const isAudio = ALLOWED_AUDIO_MIMES.includes(mime) || file.fieldname === 'voice' || file.fieldname === 'audio';
+        const isImage = !isAudio && (ALLOWED_IMAGE_MIMES.includes(mime) || mime === 'image/jpg');
+        const isVideo = ALLOWED_VIDEO_MIMES.includes(mime);
 
         if (!isImage && !isVideo && !isAudio) {
           return res.status(400).json({
@@ -191,15 +212,27 @@ export async function createComplaint(req: Request, res: Response) {
           });
         }
 
-        // Enforce 10MB image limit
-        if (isImage && file.size > MAX_IMAGE_SIZE_BYTES) {
-          return res.status(400).json({
-            success: false,
-            error: {
-              code: 'FILE_TOO_LARGE',
-              message: `Photo "${file.originalname}" exceeds the 10MB limit.`,
-            },
-          });
+        // Enforce 10MB image limit and binary signature integrity
+        if (isImage) {
+          if (file.size > MAX_IMAGE_SIZE_BYTES) {
+            return res.status(400).json({
+              success: false,
+              error: {
+                code: 'FILE_TOO_LARGE',
+                message: `Photo "${file.originalname}" exceeds the 10MB limit.`,
+              },
+            });
+          }
+          const sigCheck = validateImageBufferSignature(file.buffer, mime);
+          if (!sigCheck.valid) {
+            return res.status(400).json({
+              success: false,
+              error: {
+                code: 'INVALID_IMAGE_EVIDENCE',
+                message: sigCheck.reason || `Photo "${file.originalname}" is invalid or corrupted.`,
+              },
+            });
+          }
         }
 
         // Enforce 50MB video limit
@@ -227,7 +260,100 @@ export async function createComplaint(req: Request, res: Response) {
           }
         }
       }
+    }
 
+    // Verify & atomically consume single-use ValidationToken BEFORE uploading media or writing complaint docs
+    const uploadedImageBuffers: Buffer[] = (Array.isArray(req.files) ? req.files : [])
+      .filter((f) => {
+        const mime = String(f.mimetype || '').toLowerCase();
+        const isAudio = ALLOWED_AUDIO_MIMES.includes(mime) || f.fieldname === 'voice' || f.fieldname === 'audio';
+        return !isAudio && (ALLOWED_IMAGE_MIMES.includes(mime) || mime === 'image/jpg');
+      })
+      .map((f) => f.buffer);
+
+    if (uploadedImageBuffers.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'EVIDENCE_REQUIRED',
+          message: 'Photographic evidence matching the AI validation assessment is required to submit a complaint.',
+        },
+      });
+    }
+
+    const normalizedCategory = String(category || 'other').trim().toLowerCase();
+    const cleanExplicitTitle = typeof explicitTitle === 'string' ? explicitTitle.trim().slice(0, 300) : '';
+    const descriptionHash = computeDescriptionHash(description);
+    const titleHash = computeTitleHash(cleanExplicitTitle);
+    const locationHash = computeLocationHash(lat, lng);
+    const evidenceHash = computeEvidenceHash(uploadedImageBuffers);
+
+    const tokenFilter: Record<string, any> = {
+      jti: decodedToken.jti,
+      tokenHash: computeTokenHash(aiAssessmentToken),
+      userId: req.user!._id,
+      category: normalizedCategory,
+      descriptionHash,
+      evidenceHash,
+      validationStatus: 'PASS',
+      usedAt: null,
+      expiresAt: { $gt: new Date() },
+    };
+
+    // Enforce titleHash & locationHash binding when token was minted with them
+    if (decodedToken.titleHash !== undefined) {
+      tokenFilter.titleHash = titleHash;
+    }
+    if (decodedToken.locationHash) {
+      tokenFilter.locationHash = locationHash;
+    }
+
+    const consumedToken = await ValidationToken.findOneAndUpdate(
+      tokenFilter,
+      { $set: { usedAt: new Date() } },
+      { new: false }
+    );
+
+    if (!consumedToken) {
+      const existingToken = await ValidationToken.findOne({ jti: decodedToken.jti }).lean();
+      if (!existingToken || existingToken.userId.toString() !== req.user!._id.toString()) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'INVALID_AI_ASSESSMENT',
+            message: 'Validation token not found or invalid. Please re-run AI validation.',
+          },
+        });
+      }
+      if (existingToken.usedAt) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'VALIDATION_TOKEN_ALREADY_USED',
+            message: 'This validation token has already been used. Please re-run validation for a new complaint.',
+          },
+        });
+      }
+      if (existingToken.expiresAt && existingToken.expiresAt.getTime() <= Date.now()) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'VALIDATION_TOKEN_EXPIRED',
+            message: 'Validation token has expired. Please re-run AI validation before submitting.',
+          },
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'VALIDATION_MISMATCH',
+          message:
+            'Complaint category, description, or photographic evidence was modified after validation. Please re-verify before submitting.',
+        },
+      });
+    }
+
+    if (req.files && Array.isArray(req.files)) {
       for (const file of req.files) {
         try {
           const uploadResult = await storageService.uploadFile({
@@ -330,16 +456,8 @@ export async function createComplaint(req: Request, res: Response) {
       }
     }
 
-    // 2. AI / Rule Advisory Analysis (Images + Audio Transcript)
-    const aiResult = await aiService.analyzeIssue({
-      description,
-      category: initialCategory,
-      subcategory: req.body.subcategory,
-      voiceTranscript,
-      problemImpact: parsedProblemImpact,
-      problemSince: typeof problemSince === 'string' ? problemSince : undefined,
-      photos: photoBuffersForAI,
-    });
+    // 2. Reuse verified AI Snapshot stored inside the consumed single-use ValidationToken (avoids duplicate vision call)
+    const aiResult = consumedToken.aiSnapshot as any;
 
     // 3. Intelligent Auto-Routing (Ward GIS + Controlled Department + Officer)
     const routing = await routeComplaint(
@@ -365,7 +483,7 @@ export async function createComplaint(req: Request, res: Response) {
 
     // 6. Generate Complaint ID
     const complaintNumber = await generateComplaintId();
-    const title = generateTitle(aiResult.category, description);
+    const title = cleanExplicitTitle || generateTitle(aiResult.category, description);
 
     // 7. Create Master Complaint Record
     const complaint = await Complaint.create({
@@ -414,9 +532,19 @@ export async function createComplaint(req: Request, res: Response) {
     });
 
     // 8. Record AI Analysis Record
+    const aiProviderRecorded: 'groq' | 'gemini' | 'fallback' =
+      aiResult.provider === 'gemini' || String(aiResult.analysisMethod || '').includes('Gemini')
+        ? 'gemini'
+        : aiResult.provider === 'groq' || String(aiResult.analysisMethod || '').includes('Groq')
+        ? 'groq'
+        : 'fallback';
+
     const aiRecord = await AIAnalysis.create({
       complaintId: complaint._id,
-      provider: aiResult.analysisMethod.includes('Gemini') ? 'gemini' : 'fallback',
+      provider: aiProviderRecorded,
+      modelName: aiResult.model,
+      fallbackUsed: Boolean(aiResult.providerMetadata?.fallbackUsed),
+      overallDecision: aiResult.overallDecision,
       category: aiResult.category,
       subcategory: aiResult.subcategory,
       severity: aiResult.severity,
@@ -464,8 +592,8 @@ export async function createComplaint(req: Request, res: Response) {
       note: 'Grievance submitted by citizen. Awaiting municipal review and department dispatch.',
     });
 
-    // 11. Send Targeted Department Notifications
-    await sendTargetedDepartmentNotifications(complaint, routing);
+    // 11. Do NOT send premature department notifications before municipal assignment.
+    // Municipal admins are notified immediately via Socket.IO (step 13).
 
     // 12. Notify Reporting Citizen
     await createNotification({
@@ -611,31 +739,57 @@ export async function getComplaints(req: Request, res: Response) {
     if (slaState) query.slaState = slaState;
 
     if (search) {
-      const searchRegex = new RegExp(search as string, 'i');
-      query.$or = [
-        { complaintNumber: searchRegex },
-        { title: searchRegex },
-        { description: searchRegex },
-        { 'location.address': searchRegex },
-      ];
+      const escapedSearch = String(search)
+        .trim()
+        .slice(0, 100)
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (escapedSearch) {
+        const searchRegex = new RegExp(escapedSearch, 'i');
+        query.$or = [
+          { complaintNumber: searchRegex },
+          { title: searchRegex },
+          { description: searchRegex },
+          { 'location.address': searchRegex },
+        ];
+      }
     }
 
-    const [total, complaints] = await Promise.all([
+    const [total, rawComplaints] = await Promise.all([
       Complaint.countDocuments(query),
       Complaint.find(query)
-        .populate('departmentId', 'name slug icon')
-        .populate('wardId', 'wardNumber name zone')
-        .populate('assignedOfficerId', 'name email phone badgeNumber')
-        .populate('reportedBy', 'name email')
+        .select('-photoAssets -mediaAssets -__v')
         .sort({ createdAt: -1 })
         .skip((pageNum - 1) * limitNum)
         .limit(limitNum)
         .lean(),
     ]);
 
+    const complaints = await enrichDocsWithRefs(rawComplaints);
+
+    // Strip PII when request is unauthenticated
+    const responseData = req.user
+      ? complaints
+      : complaints.map((c: any) => ({
+          _id: c._id,
+          complaintNumber: c.complaintNumber,
+          title: c.title,
+          category: c.category,
+          status: c.status,
+          priority: c.priority,
+          location: { coordinates: c.location?.coordinates },
+          department: c.department,
+          departmentId: c.departmentId,
+          wardId: c.wardId,
+          photos: c.photos,
+          reportCount: c.reportCount,
+          slaState: c.slaState,
+          createdAt: c.createdAt,
+          resolvedAt: c.resolvedAt,
+        }));
+
     res.json({
       success: true,
-      data: complaints,
+      data: responseData,
       pagination: {
         total,
         page: pageNum,
@@ -651,8 +805,70 @@ export async function getComplaints(req: Request, res: Response) {
   }
 }
 
+export async function getPublicComplaintStatus(req: Request, res: Response) {
+  try {
+    const rawId = String(req.params.complaintNumber || '').trim();
+    let complaint: any = null;
+    if (mongoose.Types.ObjectId.isValid(rawId)) {
+      complaint = await Complaint.findById(rawId).populate('departmentId', 'name code slug').populate('wardId', 'wardNumber name zone').lean();
+    }
+    if (!complaint) {
+      complaint = await Complaint.findOne({ complaintNumber: rawId.toUpperCase() })
+        .populate('departmentId', 'name code slug')
+        .populate('wardId', 'wardNumber name zone')
+        .lean();
+    }
+    if (!complaint) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'COMPLAINT_NOT_FOUND', message: 'Grievance record not found.' },
+      });
+    }
+
+    const statusHistory = await ComplaintStatusHistory.find({ complaintId: complaint._id })
+      .select('fromStatus toStatus milestone progressPercent note createdAt')
+      .sort({ createdAt: 1 })
+      .lean();
+
+    return res.json({
+      success: true,
+      data: {
+        _id: complaint._id,
+        complaintNumber: complaint.complaintNumber,
+        title: complaint.title,
+        category: complaint.category,
+        status: complaint.status,
+        priority: complaint.priority,
+        department: complaint.department,
+        departmentId: complaint.departmentId,
+        wardId: complaint.wardId,
+        slaState: complaint.slaState,
+        slaDeadline: complaint.slaDeadline,
+        createdAt: complaint.createdAt,
+        workStartedAt: complaint.workStartedAt,
+        resolvedAt: complaint.resolvedAt,
+        latestProgressPercent: complaint.latestProgressPercent,
+        statusHistory,
+        isPublicView: true,
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      error: { code: 'FETCH_PUBLIC_DETAIL_FAILED', message: error.message },
+    });
+  }
+}
+
 export async function getComplaintById(req: Request, res: Response) {
   try {
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication is required to view complaint details.' },
+      });
+    }
+
     const id = req.params.id as string;
     let complaint: any;
 
@@ -670,28 +886,22 @@ export async function getComplaintById(req: Request, res: Response) {
       });
     }
 
-    // Access control: citizens only view their own private details unless viewing public fields
-    if (req.user?.role === 'citizen' && !complaint.reportedBy.equals(req.user._id)) {
-      // Return public sanitized summary for transparency
-      return res.json({
-        success: true,
-        data: {
-          complaintNumber: complaint.complaintNumber,
-          category: complaint.category,
-          status: complaint.status,
-          priority: complaint.priority,
-          location: { coordinates: complaint.location.coordinates },
-          createdAt: complaint.createdAt,
-          slaState: complaint.slaState,
-          isPublicView: true,
+    // Citizen ownership enforcement
+    if (req.user.role === 'citizen' && !complaint.reportedBy.equals(req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN_COMPLAINT_ACCESS',
+          message: 'You are not authorized to view private details of another citizen’s complaint.',
         },
       });
     }
 
-    // Department Access Control: Department staff may ONLY access complaints within their department
-    if (req.user?.role === 'department_officer' && req.user.departmentId) {
+    // Department Access Control: Department staff may ONLY access complaints assigned to their department
+    if (req.user.role === 'department_officer') {
       if (
-        complaint.departmentId &&
+        !req.user.departmentId ||
+        !complaint.departmentId ||
         !complaint.departmentId.equals(req.user.departmentId)
       ) {
         return res.status(403).json({
@@ -705,7 +915,7 @@ export async function getComplaintById(req: Request, res: Response) {
     }
 
     // Strict Field Worker Data Isolation: Field workers can ONLY view complaints assigned to them
-    if (req.user?.role === 'field_officer' || req.user?.role === 'field_worker') {
+    if (req.user.role === 'field_officer' || req.user.role === 'field_worker') {
       const isAssigned = complaint.assignedOfficerId && complaint.assignedOfficerId.equals(req.user._id);
       if (!isAssigned) {
         return res.status(403).json({
@@ -767,35 +977,22 @@ export async function getComplaintById(req: Request, res: Response) {
 
 export async function updateComplaintStatus(req: Request, res: Response) {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id || '');
     const { status, note, evidencePhoto } = req.body;
 
-    const complaint = await Complaint.findById(id);
-    if (!complaint) {
-      return res.status(404).json({
+    if (!status) {
+      return res.status(400).json({
         success: false,
-        error: { code: 'NOT_FOUND', message: 'Complaint not found.' },
+        error: { code: 'STATUS_REQUIRED', message: 'Target status is required.' },
       });
     }
 
-    const oldStatus = complaint.status;
     const newStatus = status as ComplaintStatus;
-
-    complaint.status = newStatus;
-    if (newStatus === 'resolved') {
-      complaint.resolvedAt = new Date();
-    } else if (newStatus === 'closed') {
-      complaint.closedAt = new Date();
-    }
-
-    await complaint.save();
-
-    await ComplaintStatusHistory.create({
-      complaintId: complaint._id,
-      fromStatus: oldStatus,
+    const { complaint, fromStatus } = await transitionComplaintStatus({
+      complaintId: id,
       toStatus: newStatus,
-      changedBy: req.user!._id,
-      note: note || `Status updated from ${oldStatus} to ${newStatus}`,
+      actor: req.user!,
+      note,
       evidencePhoto,
     });
 
@@ -804,14 +1001,16 @@ export async function updateComplaintStatus(req: Request, res: Response) {
       userId: complaint.reportedBy,
       type: `complaint_${newStatus}`,
       title: `Status Update: ${complaint.complaintNumber}`,
-      message: `Your complaint is now '${newStatus.replace('_', ' ').toUpperCase()}'. ${note ? `Note: ${note}` : ''}`,
+      message: `Your complaint is now '${newStatus.replace(/_/g, ' ').toUpperCase()}'. ${note ? `Note: ${note}` : ''}`,
       complaintId: complaint._id,
       complaintNumber: complaint.complaintNumber,
+      actionUrl: `/issues/${complaint._id}`,
     });
 
     // Real-time events
     emitToUser(complaint.reportedBy, 'complaint:status_changed', {
       complaintId: complaint._id,
+      complaintNumber: complaint.complaintNumber,
       status: newStatus,
       note,
     });
@@ -827,7 +1026,7 @@ export async function updateComplaintStatus(req: Request, res: Response) {
       action: 'STATUS_UPDATED',
       entityType: 'Complaint',
       entityId: complaint._id.toString(),
-      details: { oldStatus, newStatus, note },
+      details: { oldStatus: fromStatus, newStatus, note },
     });
 
     res.json({
@@ -836,6 +1035,12 @@ export async function updateComplaintStatus(req: Request, res: Response) {
       data: { complaint },
     });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+      });
+    }
     res.status(500).json({
       success: false,
       error: { code: 'UPDATE_STATUS_FAILED', message: error.message },
@@ -845,97 +1050,30 @@ export async function updateComplaintStatus(req: Request, res: Response) {
 
 export async function assignOfficer(req: Request, res: Response) {
   try {
-    const { id } = req.params;
-    const { officerId, notes } = req.body;
+    const id = String(req.params.id || '');
+    const { officerId, workerId, notes, instructions } = req.body;
 
-    const complaint = await Complaint.findById(id);
-    if (!complaint) {
-      return res.status(404).json({
-        success: false,
-        error: { code: 'NOT_FOUND', message: 'Complaint not found.' },
-      });
-    }
-
-    const officer = await User.findById(officerId);
-    if (!officer) {
-      return res.status(404).json({
-        success: false,
-        error: { code: 'OFFICER_NOT_FOUND', message: 'Field officer not found.' },
-      });
-    }
-
-    const oldStatus = complaint.status;
-    complaint.assignedOfficerId = officer._id;
-    if (complaint.status === 'submitted' || complaint.status === 'acknowledged' || complaint.status === 'routed') {
-      complaint.status = 'assigned';
-    }
-    await complaint.save();
-
-    await ComplaintAssignment.updateMany(
-      { complaintId: complaint._id, isCurrent: true },
-      { $set: { isCurrent: false } }
-    );
-
-    await ComplaintAssignment.create({
-      complaintId: complaint._id,
-      departmentId: complaint.departmentId || officer.departmentId!,
-      officerId: officer._id,
-      assignedBy: req.user!._id,
-      assignmentReason: notes || 'Administrative dispatch',
-      isCurrent: true,
-    });
-
-    await ComplaintStatusHistory.create({
-      complaintId: complaint._id,
-      fromStatus: oldStatus,
-      toStatus: 'assigned',
-      changedBy: req.user!._id,
-      note: `Assigned to Field Officer ${officer.name} (${officer.badgeNumber || 'Badge N/A'}). ${notes || ''}`,
-    });
-
-    await createNotification({
-      userId: officer._id,
-      type: 'complaint_assigned',
-      title: `Task Assigned: ${complaint.complaintNumber}`,
-      message: `${complaint.title} has been assigned to you for inspection & resolution.`,
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-    });
-
-    emitToUser(officer._id, 'notification:new', {
-      type: 'complaint_assigned',
-      title: `Task Assigned: ${complaint.complaintNumber}`,
-      message: `${complaint.title} has been assigned to you.`,
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-    });
-
-    emitToUser(officer._id, 'complaint:assigned', {
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-      title: complaint.title,
-    });
-
-    emitToUser(complaint.reportedBy, 'complaint:status_changed', {
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-      status: 'assigned',
-      officer: officer.name,
-    });
-
-    emitToRole('municipal_admin', 'complaint:status_changed', {
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-      status: 'assigned',
-      officer: officer.name,
+    const targetWorkerId = String(officerId || workerId || '').trim();
+    const { complaint, worker, assignment } = await assignWorkerToComplaint({
+      complaintId: id,
+      workerId: targetWorkerId,
+      actor: req.user!,
+      instructions: instructions || notes,
+      req,
     });
 
     res.json({
       success: true,
-      message: `Complaint assigned to ${officer.name}`,
-      data: { complaint },
+      message: `Complaint assigned to ${worker.name}`,
+      data: { complaint, assignment },
     });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+      });
+    }
     res.status(500).json({
       success: false,
       error: { code: 'ASSIGNMENT_FAILED', message: error.message },
@@ -1011,80 +1149,102 @@ export async function addComment(req: Request, res: Response) {
 
 export async function verifyResolution(req: Request, res: Response) {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id || '');
     const { isVerified, feedback, rating } = req.body;
 
-    const complaint = await Complaint.findById(id);
-    if (!complaint) {
-      return res.status(404).json({
+    if (typeof isVerified !== 'boolean') {
+      return res.status(400).json({
         success: false,
-        error: { code: 'NOT_FOUND', message: 'Complaint not found.' },
+        error: { code: 'INVALID_VERIFICATION_INPUT', message: 'isVerified boolean is required.' },
       });
     }
 
-    if (!complaint.reportedBy.equals(req.user!._id)) {
-      return res.status(403).json({
-        success: false,
-        error: { code: 'FORBIDDEN', message: 'Only the citizen who reported this grievance can verify resolution.' },
+    const toStatus: ComplaintStatus = isVerified ? 'resolved' : 'reopened';
+    const extraSet: Record<string, any> = {};
+
+    if (isVerified && rating) {
+      extraSet.satisfactionRating = rating;
+      extraSet.resolutionFeedback = {
+        rating,
+        comment: feedback,
+        submittedAt: new Date(),
+        submittedBy: req.user!._id,
+      };
+    } else if (!isVerified) {
+      const existing = await Complaint.findById(id).select('priorityScore');
+      extraSet.priorityScore = Math.min(100, (existing?.priorityScore || 50) + 20);
+      extraSet.priority = 'critical';
+      extraSet.lastRejectionReason = feedback || 'Citizen reported work incomplete or unsatisfactory';
+      extraSet.lastRejectedAt = new Date();
+      extraSet.lastRejectedBy = req.user!._id;
+    }
+
+    const { complaint } = await transitionComplaintStatus({
+      complaintId: id,
+      toStatus,
+      actor: req.user!,
+      milestone: isVerified ? 'Citizen Verified & Resolved' : 'Citizen Rejected - Reopened',
+      progressPercent: isVerified ? 100 : 50,
+      note: isVerified
+        ? `Citizen confirmed satisfactory resolution.${feedback ? ` Feedback: "${feedback}"` : ''}`
+        : `Citizen rejected resolution: ${feedback || 'Work incomplete or unsatisfactory'}`,
+      extraSet,
+    });
+
+    // Record CitizenVerification safely (supports multiple chronological attempts even if legacy unique index exists)
+    const attemptEntry = {
+      isVerified,
+      rating,
+      feedback,
+      createdAt: new Date(),
+    };
+    const existingVerif = await CitizenVerification.findOne({
+      complaintId: complaint._id,
+      citizenId: req.user!._id,
+    });
+    if (existingVerif) {
+      await CitizenVerification.updateOne(
+        { _id: existingVerif._id },
+        {
+          $set: {
+            isVerified,
+            rating,
+            feedback,
+            attemptNumber: (existingVerif.attemptNumber || 1) + 1,
+          },
+          $push: { attempts: attemptEntry },
+        }
+      );
+    } else {
+      await CitizenVerification.create({
+        complaintId: complaint._id,
+        citizenId: req.user!._id,
+        isVerified,
+        rating,
+        feedback,
+        attemptNumber: 1,
+        attempts: [attemptEntry],
       });
     }
 
     if (isVerified) {
-      complaint.status = 'resolved';
-      complaint.closedAt = new Date();
-      if (rating) {
-        complaint.satisfactionRating = rating;
-        complaint.resolutionFeedback = {
-          rating,
-          comment: feedback,
-          submittedAt: new Date(),
-          submittedBy: req.user!._id,
-        };
-      }
-      await complaint.save();
-
-      await ComplaintStatusHistory.create({
-        complaintId: complaint._id,
-        fromStatus: 'verification_pending',
-        toStatus: 'resolved',
-        changedBy: req.user!._id,
-        note: `Citizen confirmed satisfactory resolution.${feedback ? ` Feedback: "${feedback}"` : ''}`,
-      });
-
-      await CitizenVerification.create({
-        complaintId: complaint._id,
-        citizenId: req.user!._id,
-        isVerified: true,
-        rating,
-        feedback,
-      });
-
       emitToRole('municipal_admin', 'complaint:resolved', {
+        complaintId: complaint._id,
         complaintNumber: complaint.complaintNumber,
         rating,
       });
+      if (complaint.assignedOfficerId) {
+        await createNotification({
+          userId: complaint.assignedOfficerId,
+          type: 'completion_verified',
+          title: `Citizen Verified: ${complaint.complaintNumber}`,
+          message: `The citizen confirmed satisfactory resolution for ${complaint.complaintNumber}.`,
+          complaintId: complaint._id,
+          complaintNumber: complaint.complaintNumber,
+          actionUrl: `/field-worker/challenges/${complaint._id}`,
+        });
+      }
     } else {
-      // Reopen complaint
-      complaint.status = 'reopened';
-      complaint.priorityScore = Math.min(100, (complaint.priorityScore || 50) + 20);
-      complaint.priority = 'critical';
-      await complaint.save();
-
-      await ComplaintStatusHistory.create({
-        complaintId: complaint._id,
-        fromStatus: 'verification_pending',
-        toStatus: 'reopened',
-        changedBy: req.user!._id,
-        note: `Citizen rejected resolution: ${feedback || 'Work incomplete or unsatisfactory'}`,
-      });
-
-      await CitizenVerification.create({
-        complaintId: complaint._id,
-        citizenId: req.user!._id,
-        isVerified: false,
-        feedback,
-      });
-
       if (complaint.assignedOfficerId) {
         await createNotification({
           userId: complaint.assignedOfficerId,
@@ -1092,21 +1252,44 @@ export async function verifyResolution(req: Request, res: Response) {
           title: `⚠️ Complaint Reopened: ${complaint.complaintNumber}`,
           message: `Citizen reported the issue is not resolved: "${feedback || 'Needs rework'}"`,
           complaintId: complaint._id,
+          complaintNumber: complaint.complaintNumber,
+          actionUrl: `/field-worker/challenges/${complaint._id}`,
         });
       }
 
       emitToRole('municipal_admin', 'complaint:reopened', {
+        complaintId: complaint._id,
         complaintNumber: complaint.complaintNumber,
         reason: feedback,
       });
     }
 
+    emitToUser(complaint.reportedBy, 'complaint:status_changed', {
+      complaintId: complaint._id,
+      complaintNumber: complaint.complaintNumber,
+      status: complaint.status,
+    });
+
+    await logAuditAction({
+      req,
+      action: isVerified ? 'CITIZEN_VERIFIED_RESOLUTION' : 'CITIZEN_REJECTED_RESOLUTION',
+      entityType: 'Complaint',
+      entityId: complaint._id.toString(),
+      details: { complaintNumber: complaint.complaintNumber, isVerified, rating, feedback },
+    });
+
     res.json({
       success: true,
-      message: isVerified ? 'Resolution verified and closed' : 'Complaint reopened for rework',
+      message: isVerified ? 'Resolution verified and resolved' : 'Complaint reopened for rework',
       data: { complaint, isVerified },
     });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+      });
+    }
     res.status(500).json({
       success: false,
       error: { code: 'VERIFICATION_FAILED', message: error.message },
@@ -1144,80 +1327,47 @@ export async function upvoteComplaint(req: Request, res: Response) {
  */
 export async function manualClassifyComplaint(req: Request, res: Response) {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id || '');
     const { department: deptCode, category: newCategory, notes, assignedOfficerId } = req.body;
 
-    const complaint = await Complaint.findById(id);
-    if (!complaint) {
-      return res.status(404).json({
-        success: false,
-        error: { code: 'NOT_FOUND', message: 'Complaint not found.' },
-      });
-    }
-
-    const targetCode = (deptCode as DepartmentCode) || 'PUBLIC_WORKS';
-    const deptDoc = await Department.findOne({
-      $or: [{ code: targetCode }, { slug: targetCode.toLowerCase() }],
-      isActive: true,
-    });
-
-    if (!deptDoc) {
-      return res.status(400).json({
-        success: false,
-        error: { code: 'INVALID_DEPARTMENT', message: `Department '${deptCode}' not found.` },
-      });
-    }
-
-    const oldDept = complaint.department || 'OTHER';
-    const oldStatus = complaint.status;
-
-    complaint.department = deptDoc.code;
-    complaint.departmentId = deptDoc._id;
-    if (newCategory) complaint.category = newCategory;
-    complaint.classificationStatus = 'MANUALLY_CLASSIFIED';
-    complaint.status = assignedOfficerId ? 'assigned' : 'routed';
-    if (assignedOfficerId && mongoose.Types.ObjectId.isValid(assignedOfficerId)) {
-      complaint.assignedOfficerId = new mongoose.Types.ObjectId(assignedOfficerId);
-    }
-
-    await complaint.save();
-
-    // Timeline event
-    await ComplaintStatusHistory.create({
-      complaintId: complaint._id,
-      fromStatus: oldStatus,
-      toStatus: complaint.status,
-      changedBy: req.user!._id,
-      note: notes || `Manually classified to ${deptDoc.name} (${deptDoc.code}) by Municipal Admin`,
-    });
-
-    // Targeted notification to the newly assigned department
-    await sendTargetedDepartmentNotifications(complaint, {
-      departmentCode: deptDoc.code,
-      departmentId: deptDoc._id,
-      departmentName: deptDoc.name,
-      departmentSlug: deptDoc.slug,
-      classificationStatus: 'MANUALLY_CLASSIFIED',
-      status: complaint.status,
-      recommendedOfficerId: complaint.assignedOfficerId,
-      routingReason: notes || `Manually classified by Municipal Admin`,
-      confidence: 1.0,
-    });
-
-    await logAuditAction({
+    const { complaint: routedComplaint, department: deptDoc } = await routeComplaintToDepartment({
+      complaintId: id,
+      departmentIdentifier: String(deptCode || 'PUBLIC_WORKS'),
+      actor: req.user!,
+      note: notes,
+      targetStatus: 'routed',
       req,
-      action: 'COMPLAINT_CLASSIFIED',
-      entityType: 'Complaint',
-      entityId: complaint._id.toString(),
-      details: { oldDept, newDept: deptDoc.code, notes },
     });
+
+    if (newCategory) {
+      await Complaint.findByIdAndUpdate(routedComplaint._id, { $set: { category: newCategory } });
+      routedComplaint.category = newCategory;
+    }
+
+    let finalComplaint = routedComplaint;
+    if (assignedOfficerId && mongoose.Types.ObjectId.isValid(assignedOfficerId)) {
+      const assigned = await assignWorkerToComplaint({
+        complaintId: routedComplaint._id.toString(),
+        workerId: String(assignedOfficerId),
+        actor: req.user!,
+        instructions: notes,
+        req,
+      });
+      finalComplaint = assigned.complaint;
+    }
 
     res.json({
       success: true,
       message: `Complaint successfully classified to ${deptDoc.name}.`,
-      data: { complaint },
+      data: { complaint: finalComplaint },
     });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+      });
+    }
     res.status(500).json({
       success: false,
       error: { code: 'CLASSIFICATION_FAILED', message: error.message },
@@ -1227,71 +1377,54 @@ export async function manualClassifyComplaint(req: Request, res: Response) {
 
 /**
  * Manual Route Complaint:
- * Re-routes a complaint to a different department or officer.
+ * Re-routes a complaint to a different department or officer (Municipal Admin / Super Admin only).
  */
 export async function manualRouteComplaint(req: Request, res: Response) {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id || '');
     const { departmentId, departmentCode, officerId, routingReason } = req.body;
 
-    const complaint = await Complaint.findById(id);
-    if (!complaint) {
-      return res.status(404).json({
+    const deptIdent = String(departmentId || departmentCode || '').trim();
+    if (!deptIdent) {
+      return res.status(400).json({
         success: false,
-        error: { code: 'NOT_FOUND', message: 'Complaint not found.' },
+        error: { code: 'DEPARTMENT_REQUIRED', message: 'departmentId or departmentCode is required.' },
       });
     }
 
-    let deptDoc: any;
-    if (departmentId && mongoose.Types.ObjectId.isValid(departmentId)) {
-      deptDoc = await Department.findById(departmentId);
-    } else if (departmentCode) {
-      deptDoc = await Department.findOne({ code: departmentCode });
-    }
-
-    if (deptDoc) {
-      complaint.department = deptDoc.code;
-      complaint.departmentId = deptDoc._id;
-    }
-
-    if (officerId && mongoose.Types.ObjectId.isValid(officerId)) {
-      complaint.assignedOfficerId = new mongoose.Types.ObjectId(officerId);
-      complaint.status = 'assigned';
-    } else {
-      complaint.status = 'routed';
-    }
-
-    complaint.classificationStatus = 'MANUALLY_CLASSIFIED';
-    await complaint.save();
-
-    await ComplaintStatusHistory.create({
-      complaintId: complaint._id,
-      fromStatus: complaint.status,
-      toStatus: complaint.status,
-      changedBy: req.user!._id,
-      note: routingReason || `Re-routed to ${deptDoc?.name || 'new department'}`,
+    const { complaint: routedComplaint } = await routeComplaintToDepartment({
+      complaintId: id,
+      departmentIdentifier: deptIdent,
+      actor: req.user!,
+      note: routingReason,
+      targetStatus: 'routed',
+      req,
     });
 
-    if (deptDoc) {
-      await sendTargetedDepartmentNotifications(complaint, {
-        departmentCode: deptDoc.code,
-        departmentId: deptDoc._id,
-        departmentName: deptDoc.name,
-        departmentSlug: deptDoc.slug,
-        classificationStatus: 'MANUALLY_CLASSIFIED',
-        status: complaint.status,
-        recommendedOfficerId: complaint.assignedOfficerId,
-        routingReason: routingReason || 'Re-routed by Administrator',
-        confidence: 1.0,
+    let finalComplaint = routedComplaint;
+    if (officerId && mongoose.Types.ObjectId.isValid(officerId)) {
+      const assigned = await assignWorkerToComplaint({
+        complaintId: routedComplaint._id.toString(),
+        workerId: String(officerId),
+        actor: req.user!,
+        instructions: routingReason,
+        req,
       });
+      finalComplaint = assigned.complaint;
     }
 
     res.json({
       success: true,
       message: 'Complaint successfully re-routed.',
-      data: { complaint },
+      data: { complaint: finalComplaint },
     });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+      });
+    }
     res.status(500).json({
       success: false,
       error: { code: 'ROUTING_FAILED', message: error.message },

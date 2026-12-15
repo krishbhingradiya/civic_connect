@@ -45,18 +45,26 @@ const notificationSchema = new Schema<INotification>(
       enum: [
         'NEW_COMPLAINT',
         'DEPARTMENT_ASSIGNED',
+        'department_assigned',
         'NEEDS_MANUAL_CLASSIFICATION',
         'complaint_submitted',
         'complaint_acknowledged',
+        'complaint_validated',
         'complaint_routed',
         'complaint_assigned',
         'complaint_in_progress',
+        'work_progress_updated',
         'resolution_submitted',
+        'resolution_rejected',
+        'completion_verified',
         'verification_requested',
         'complaint_verified',
         'complaint_resolved',
         'complaint_status_changed',
         'complaint_reopened',
+        'complaint_rejected',
+        'complaint_closed',
+        'complaint_needs_manual_classification',
         'sla_due_soon',
         'sla_breached',
         'sla_escalated',
@@ -103,6 +111,8 @@ notificationSchema.pre('save', function (next) {
 });
 
 notificationSchema.index({ userId: 1, isRead: 1, createdAt: -1 });
+notificationSchema.index({ userId: 1, createdAt: -1 });
+notificationSchema.index({ recipientUserId: 1, createdAt: -1 });
 notificationSchema.index({ recipientDepartment: 1, createdAt: -1 });
 
 export const Notification = mongoose.model<INotification>(

@@ -27,30 +27,107 @@ import {
 import { apiClient, getErrorMessage } from '../../api/client';
 import { useSocket } from '../../context/SocketContext';
 
-// Helper for human-friendly relative time (e.g., "Just now", "2 minutes ago", "3 hours ago")
-function formatRelativeTime(dateString?: string): string {
+// Human-friendly relative time (e.g., "Just now", "2 minutes ago", "6 hours ago", "7 hours ago", "3 days ago")
+function formatRelativeTime(dateString?: string, currentEpoch: number = Date.now()): string {
   if (!dateString) return 'Just now';
   const timestamp = new Date(dateString).getTime();
   if (isNaN(timestamp)) return 'Just now';
-  const diffMs = Date.now() - timestamp;
-  const diffSeconds = Math.max(0, Math.floor(diffMs / 1000));
 
+  const diffMs = currentEpoch - timestamp;
+  if (diffMs < 0) return 'Just now';
+
+  const diffSeconds = Math.floor(diffMs / 1000);
   if (diffSeconds < 45) return 'Just now';
   if (diffSeconds < 90) return '1 minute ago';
+
   const diffMinutes = Math.floor(diffSeconds / 60);
-  if (diffMinutes < 60) return `${diffMinutes} minutes ago`;
+  if (diffMinutes < 60) {
+    return `${diffMinutes} minutes ago`;
+  }
+
   const diffHours = Math.floor(diffMinutes / 60);
-  if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`;
+  if (diffHours === 1) {
+    return '1 hour ago';
+  }
+  if (diffHours < 24) {
+    return `${diffHours} hours ago`;
+  }
+
   const diffDays = Math.floor(diffHours / 24);
-  return `${diffDays} day${diffDays > 1 ? 's' : ''} ago`;
+  if (diffDays === 1) {
+    return '1 day ago';
+  }
+  if (diffDays < 7) {
+    return `${diffDays} days ago`;
+  }
+
+  const diffWeeks = Math.floor(diffDays / 7);
+  if (diffWeeks === 1) {
+    return '1 week ago';
+  }
+  if (diffWeeks < 4) {
+    return `${diffWeeks} weeks ago`;
+  }
+
+  const diffMonths = Math.floor(diffDays / 30);
+  if (diffMonths === 1) {
+    return '1 month ago';
+  }
+  if (diffMonths < 12) {
+    return `${diffMonths} months ago`;
+  }
+
+  const diffYears = Math.floor(diffDays / 365);
+  if (diffYears === 1) {
+    return '1 year ago';
+  }
+  return `${diffYears} years ago`;
+}
+
+// Formats card bottom timestamp with clear day context (e.g., "Today, 05:48 pm", "Yesterday, 12:48 pm", "12 Oct, 07:48 am")
+function formatCardTimestamp(dateString?: string): string {
+  if (!dateString) return '';
+  const date = new Date(dateString);
+  if (isNaN(date.getTime())) return '';
+
+  const now = new Date();
+  const isToday =
+    date.getDate() === now.getDate() &&
+    date.getMonth() === now.getMonth() &&
+    date.getFullYear() === now.getFullYear();
+
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const isYesterday =
+    date.getDate() === yesterday.getDate() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getFullYear() === yesterday.getFullYear();
+
+  const timeStr = date.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  if (isToday) {
+    return `Today, ${timeStr}`;
+  }
+  if (isYesterday) {
+    return `Yesterday, ${timeStr}`;
+  }
+  const dateStr = date.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+  });
+  return `${dateStr}, ${timeStr}`;
 }
 
 // Helper for remaining SLA time calculation
-function formatSlaRemaining(slaDeadline?: string | Date): { text: string; isBreached: boolean } {
+function formatSlaRemaining(slaDeadline?: string | Date, currentEpoch: number = Date.now()): { text: string; isBreached: boolean } {
   if (!slaDeadline) return { text: 'Within SLA', isBreached: false };
   const deadline = new Date(slaDeadline).getTime();
   if (isNaN(deadline)) return { text: 'Within SLA', isBreached: false };
-  const diffMs = deadline - Date.now();
+  const diffMs = deadline - currentEpoch;
   if (diffMs <= 0) {
     const overdueMs = Math.abs(diffMs);
     const overdueHours = Math.floor(overdueMs / (1000 * 60 * 60));
@@ -135,6 +212,16 @@ export default function MunicipalityDashboardPage() {
   // Case dossier modal state
   const [selectedCase, setSelectedCase] = useState<any | null>(null);
   const [caseModalLoading, setCaseModalLoading] = useState(false);
+
+  // Live heartbeat epoch tick (updates every 30s so "6 hours ago" -> "7 hours ago" -> "3 days ago" dynamically without page refresh)
+  const [currentEpoch, setCurrentEpoch] = useState<number>(Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setCurrentEpoch(Date.now());
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Initial & manual data fetcher
   const fetchDashboardData = async (showLoadingState = true) => {
@@ -660,8 +747,8 @@ export default function MunicipalityDashboardPage() {
             {displayedComplaints.map((item: any) => {
               const canonicalId = item.challengeId || item.complaintNumber || item.id || item._id;
               const isNewlyArrived = newlyArrivedIds.has(canonicalId);
-              const relativeTime = formatRelativeTime(item.createdAt || item.submittedDate);
-              const slaInfo = formatSlaRemaining(item.slaDeadline);
+              const relativeTime = formatRelativeTime(item.createdAt || item.submittedDate, currentEpoch);
+              const slaInfo = formatSlaRemaining(item.slaDeadline, currentEpoch);
 
               const rawStatus = (item.status || item.validationStatus || 'submitted').toLowerCase();
               const isResolved = ['resolved', 'closed'].includes(rawStatus);
@@ -777,7 +864,10 @@ export default function MunicipalityDashboardPage() {
                         <Clock size={12} className="text-slate-400" />
                         <span>Reported:</span>
                       </span>
-                      <span className="font-medium text-slate-700 font-mono text-[10.5px]">
+                      <span
+                        className="font-medium text-slate-700 font-mono text-[10.5px]"
+                        title={new Date(item.createdAt || item.submittedDate).toLocaleString('en-IN')}
+                      >
                         {relativeTime}
                       </span>
                     </div>
@@ -809,11 +899,11 @@ export default function MunicipalityDashboardPage() {
 
                   {/* Card Action Button */}
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {new Date(item.createdAt || item.submittedDate).toLocaleTimeString('en-IN', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                    <span
+                      className="text-[10px] text-slate-500 font-mono font-medium"
+                      title={new Date(item.createdAt || item.submittedDate).toLocaleString('en-IN')}
+                    >
+                      {formatCardTimestamp(item.createdAt || item.submittedDate)}
                     </span>
 
                     <button
@@ -906,15 +996,15 @@ export default function MunicipalityDashboardPage() {
                           {item.validationStatus || item.status || 'NEW'}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
-                        {formatRelativeTime(item.createdAt || item.submittedDate)}
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600" title={new Date(item.createdAt || item.submittedDate).toLocaleString('en-IN')}>
+                        {formatRelativeTime(item.createdAt || item.submittedDate, currentEpoch)}
                       </td>
                       <td
                         className={`py-2.5 px-3 font-mono text-[10.5px] ${
                           slaInfo.isBreached ? 'text-rose-600 font-bold' : 'text-slate-600'
                         }`}
                       >
-                        {slaInfo.text}
+                        {formatSlaRemaining(item.slaDeadline, currentEpoch).text}
                       </td>
                       <td className="py-2.5 px-3 text-right">
                         <button
@@ -986,8 +1076,11 @@ export default function MunicipalityDashboardPage() {
                         <User size={14} className="text-blue-900" />
                         <span>Citizen Grievance Report</span>
                       </span>
-                      <span className="font-mono text-[10.5px] text-slate-500">
-                        {formatRelativeTime(selectedCase.createdAt || selectedCase.submittedDate)}
+                      <span
+                        className="font-mono text-[10.5px] text-slate-500"
+                        title={new Date(selectedCase.createdAt || selectedCase.submittedDate).toLocaleString('en-IN')}
+                      >
+                        {formatRelativeTime(selectedCase.createdAt || selectedCase.submittedDate, currentEpoch)}
                       </span>
                     </div>
 

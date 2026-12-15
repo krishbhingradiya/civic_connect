@@ -24,8 +24,9 @@ import {
 } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
-import { apiClient } from '../../api/client';
+import { apiClient, getErrorMessage } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import CameraCaptureModal from '../../components/common/CameraCaptureModal';
 import { EvidenceRecord } from '../../utils/evidenceValidator';
 
@@ -43,6 +44,7 @@ const customPinIcon = new L.Icon({
 export default function FieldWorkerChallengeDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const toast = useToast();
   const { t } = useTranslation();
   const { user } = useAuth();
 
@@ -88,7 +90,7 @@ export default function FieldWorkerChallengeDetailPage() {
         loadChallenge();
       }
     } catch (err: any) {
-      alert(err.response?.data?.message || err.message || 'Failed to start work');
+      toast.error(getErrorMessage(err) || 'Failed to start work');
     } finally {
       setActionLoading(false);
     }
@@ -107,7 +109,7 @@ export default function FieldWorkerChallengeDetailPage() {
   const handleSubmitResolution = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!capturedEvidence) {
-      alert('Please capture live photo or video evidence before submitting resolution.');
+      toast.warning('Please capture live photo or video evidence before submitting resolution.');
       return;
     }
     setActionLoading(true);
@@ -135,7 +137,7 @@ export default function FieldWorkerChallengeDetailPage() {
         loadChallenge();
       }
     } catch (err: any) {
-      alert(err.response?.data?.message || err.message || 'Failed to submit resolution');
+      toast.error(getErrorMessage(err) || 'Failed to submit resolution');
     } finally {
       setActionLoading(false);
     }
@@ -212,18 +214,44 @@ export default function FieldWorkerChallengeDetailPage() {
 
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center gap-2">
-          {(statusStr === 'assigned' || statusStr === 'pending_verification') && (
+          {(statusStr === 'assigned' || statusStr === 'reopened' || statusStr === 'pending_verification') && (
             <button
               onClick={handleStartWork}
               disabled={actionLoading}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-extrabold text-xs shadow-xs transition-colors cursor-pointer"
             >
-              <span>Start Work</span>
+              <span>{statusStr === 'reopened' ? 'Start Rework' : 'Start Work'}</span>
             </button>
           )}
 
           {statusStr === 'in_progress' && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={async () => {
+                  const note = window.prompt('Enter work progress update (e.g., Site cleared, materials arrived):');
+                  if (!note || !note.trim()) return;
+                  setActionLoading(true);
+                  try {
+                    const res = await apiClient.post(`/field-worker/challenges/${challenge.id}/progress`, {
+                      description: note.trim(),
+                      milestone: 'Work In Progress',
+                      progressPercent: 60,
+                    });
+                    if (res.data.success) {
+                      toast.success('Progress update recorded');
+                      loadChallenge();
+                    }
+                  } catch (err: any) {
+                    toast.error(getErrorMessage(err) || 'Failed to update progress');
+                  } finally {
+                    setActionLoading(false);
+                  }
+                }}
+                disabled={actionLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-800 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer"
+              >
+                <span>Update Progress</span>
+              </button>
               <button
                 onClick={() => {
                   setCameraMode('photo');

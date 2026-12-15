@@ -1,13 +1,24 @@
 import { Request, Response } from 'express';
 import { Complaint } from '../models/Complaint';
 import { Ward } from '../models/Ward';
+import { getReferenceData } from '../utils/refCache';
+
+const DEFAULT_MAP_LIMIT = 200;
+const MAX_MAP_LIMIT = 300;
 
 export async function getMapComplaints(req: Request, res: Response) {
   try {
-    const { category, status, priority, wardId, departmentId, slaState } = req.query;
+    const { category, status, priority, wardId, departmentId, slaState, bbox, page, limit } = req.query;
+
+    const parsedLimit = Math.min(
+      MAX_MAP_LIMIT,
+      Math.max(1, parseInt(String(limit || DEFAULT_MAP_LIMIT), 10) || DEFAULT_MAP_LIMIT)
+    );
+    const parsedPage = Math.max(1, parseInt(String(page || '1'), 10) || 1);
+    const skip = (parsedPage - 1) * parsedLimit;
 
     const query: any = {
-      'location.coordinates': { $exists: true, $ne: [] },
+      'location.coordinates.0': { $exists: true },
     };
 
     if (category) query.category = category;
@@ -17,37 +28,103 @@ export async function getMapComplaints(req: Request, res: Response) {
     if (departmentId) query.departmentId = departmentId;
     if (slaState) query.slaState = slaState;
 
-    const complaints = await Complaint.find(query)
-      .select('complaintNumber title category status priority slaState location wardId departmentId photos createdAt')
-      .populate('departmentId', 'name slug icon')
-      .populate('wardId', 'wardNumber name')
-      .sort({ createdAt: -1 })
-      .limit(300)
-      .lean();
+    // Optional viewport bounding-box filter: bbox=minLng,minLat,maxLng,maxLat (uses 2dsphere index)
+    if (bbox !== undefined && String(bbox).trim() !== '') {
+      const parts = String(bbox)
+        .split(',')
+        .map((n) => parseFloat(n.trim()));
+      if (
+        parts.length !== 4 ||
+        parts.some((n) => !Number.isFinite(n)) ||
+        parts[0] >= parts[2] ||
+        parts[1] >= parts[3] ||
+        parts[0] < -180 ||
+        parts[2] > 180 ||
+        parts[1] < -90 ||
+        parts[3] > 90
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'INVALID_BBOX',
+            message: 'bbox must be formatted as minLng,minLat,maxLng,maxLat with valid coordinates.',
+          },
+        });
+      }
+
+      const [minLng, minLat, maxLng, maxLat] = parts;
+      query.location = {
+        $geoWithin: {
+          $box: [
+            [minLng, minLat],
+            [maxLng, maxLat],
+          ],
+        },
+      };
+    }
+
+    const [rawComplaints, refs] = await Promise.all([
+      Complaint.find(query)
+        .select({
+          complaintNumber: 1,
+          title: 1,
+          category: 1,
+          status: 1,
+          priority: 1,
+          slaState: 1,
+          location: 1,
+          wardId: 1,
+          departmentId: 1,
+          createdAt: 1,
+          photos: { $slice: 1 },
+        })
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(parsedLimit + 1)
+        .lean(),
+      getReferenceData(),
+    ]);
+
+    const hasMore = rawComplaints.length > parsedLimit;
+    const complaints = hasMore ? rawComplaints.slice(0, parsedLimit) : rawComplaints;
 
     const geojson = {
       type: 'FeatureCollection',
-      features: complaints.map((c) => ({
-        type: 'Feature',
-        geometry: c.location,
-        properties: {
-          id: c._id,
-          complaintNumber: c.complaintNumber,
-          title: c.title,
-          category: c.category,
-          status: c.status,
-          priority: c.priority,
-          slaState: c.slaState,
-          department: (c.departmentId as any)?.name,
-          ward: (c.wardId as any)?.name,
-          wardNumber: (c.wardId as any)?.wardNumber,
-          photo: c.photos?.[0],
-          createdAt: c.createdAt,
-        },
-      })),
+      features: complaints.map((c) => {
+        const deptObj = c.departmentId ? refs.deptsById.get(c.departmentId.toString()) : null;
+        const wardObj = c.wardId ? refs.wardsById.get(c.wardId.toString()) : null;
+        return {
+          type: 'Feature',
+          geometry: c.location,
+          properties: {
+            id: c._id,
+            complaintNumber: c.complaintNumber,
+            title: c.title,
+            category: c.category,
+            status: c.status,
+            priority: c.priority,
+            slaState: c.slaState,
+            department: deptObj?.name,
+            ward: wardObj?.name,
+            wardNumber: wardObj?.wardNumber,
+            photo: c.photos?.[0],
+            createdAt: c.createdAt,
+          },
+        };
+      }),
     };
 
-    res.json({ success: true, data: geojson, count: complaints.length });
+    res.json({
+      success: true,
+      data: geojson,
+      count: complaints.length,
+      pagination: {
+        page: parsedPage,
+        limit: parsedLimit,
+        returned: complaints.length,
+        hasMore,
+      },
+    });
   } catch (error: any) {
     res.status(500).json({
       success: false,
@@ -125,21 +202,24 @@ export async function getMapHotspots(_req: Request, res: Response) {
 
 export async function getMapWards(_req: Request, res: Response) {
   try {
-    const wards = await Ward.find({ isActive: true }).lean();
-    const activeComplaintCounts = await Complaint.aggregate([
-      {
-        $match: {
-          status: { $nin: ['resolved', 'closed', 'rejected'] },
+    const [refs, activeComplaintCounts] = await Promise.all([
+      getReferenceData(),
+      Complaint.aggregate([
+        {
+          $match: {
+            status: { $nin: ['resolved', 'closed', 'rejected'] },
+          },
         },
-      },
-      {
-        $group: {
-          _id: '$wardId',
-          count: { $sum: 1 },
+        {
+          $group: {
+            _id: '$wardId',
+            count: { $sum: 1 },
+          },
         },
-      },
+      ]),
     ]);
 
+    const wards = refs.wards.filter((w: any) => w.isActive !== false);
     const countMap = new Map(activeComplaintCounts.map((c) => [c._id ? c._id.toString() : '', c.count]));
 
     const geojson = {
@@ -204,6 +284,10 @@ export async function geocodeLocation(req: Request, res: Response) {
   }
 }
 
+// In-memory cache for reverse geocoding to speed up repeated lookups and prevent slow request warnings
+const geocodeCache = new Map<string, { displayName: string; address: any }>();
+const MAX_GEOCODE_CACHE = 1000;
+
 export async function reverseGeocodeLocation(req: Request, res: Response) {
   try {
     const lat = parseFloat(req.query.lat as string);
@@ -216,13 +300,28 @@ export async function reverseGeocodeLocation(req: Request, res: Response) {
       });
     }
 
+    // Cache key rounded to 4 decimals (~11m precision)
+    const cacheKey = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+    const cached = geocodeCache.get(cacheKey);
+    if (cached) {
+      return res.json({
+        success: true,
+        data: cached,
+      });
+    }
+
     const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`;
 
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3500);
+
     const response = await fetch(url, {
+      signal: controller.signal,
       headers: {
         'User-Agent': 'CivicConnect-National-Grievance-Platform/1.0 (civicconnect.gov.in)',
       },
     });
+    clearTimeout(timeout);
 
     if (!response.ok) {
       return res.json({
@@ -232,12 +331,20 @@ export async function reverseGeocodeLocation(req: Request, res: Response) {
     }
 
     const data: any = await response.json();
+    const result = {
+      displayName: data.display_name || `Coordinates: ${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+      address: data.address || {},
+    };
+
+    if (geocodeCache.size >= MAX_GEOCODE_CACHE) {
+      const first = geocodeCache.keys().next().value;
+      if (first) geocodeCache.delete(first);
+    }
+    geocodeCache.set(cacheKey, result);
+
     res.json({
       success: true,
-      data: {
-        displayName: data.display_name || `Coordinates: ${lat.toFixed(5)}, ${lng.toFixed(5)}`,
-        address: data.address || {},
-      },
+      data: result,
     });
   } catch (error: any) {
     res.json({

@@ -29,9 +29,23 @@ export async function runSLAMonitorCheck(): Promise<{
     let breachedCount = 0;
     let escalatedCount = 0;
 
-    // Bounded search for active unresolved complaints
+    // Bounded search for active unresolved complaints awaiting resolution.
+    // Includes 'validated', 'reopened', and 'needs_manual_classification'.
+    // Execution SLA clock pauses once 'resolution_submitted' / 'verification_pending' is reached,
+    // and terminal statuses ('resolved', 'closed', 'rejected') are excluded.
     const activeComplaints = await Complaint.find({
-      status: { $in: ['submitted', 'acknowledged', 'routed', 'assigned', 'in_progress'] },
+      status: {
+        $in: [
+          'submitted',
+          'acknowledged',
+          'validated',
+          'routed',
+          'assigned',
+          'in_progress',
+          'reopened',
+          'needs_manual_classification',
+        ],
+      },
       slaDeadline: { $exists: true },
     })
       .limit(300)
@@ -49,24 +63,29 @@ export async function runSLAMonitorCheck(): Promise<{
         complaint.breachedAt = now;
         breachedCount++;
 
-        // Notify assigned officer
-        if (complaint.assignedOfficerId) {
-          await createNotification({
-            userId: (complaint.assignedOfficerId as any)._id,
-            type: 'sla_breached',
-            title: `🚨 SLA Breached: ${complaint.complaintNumber}`,
-            message: `The resolution SLA deadline for complaint ${complaint.complaintNumber} has expired. Urgent action required.`,
+        if (!complaint.slaNotifiedBreached) {
+          complaint.slaNotifiedBreached = true;
+
+          // Notify assigned officer
+          if (complaint.assignedOfficerId) {
+            await createNotification({
+              userId: (complaint.assignedOfficerId as any)._id,
+              type: 'sla_breached',
+              title: `🚨 SLA Breached: ${complaint.complaintNumber}`,
+              message: `The resolution SLA deadline for complaint ${complaint.complaintNumber} has expired. Urgent action required.`,
+              complaintId: complaint._id,
+              complaintNumber: complaint.complaintNumber,
+              actionUrl: `/field-worker/challenges/${complaint._id}`,
+            });
+          }
+
+          // Notify Municipal Admin
+          emitToRole('municipal_admin', 'sla:breached', {
             complaintId: complaint._id,
             complaintNumber: complaint.complaintNumber,
+            category: complaint.category,
           });
         }
-
-        // Notify Municipal Admin
-        emitToRole('municipal_admin', 'sla:breached', {
-          complaintId: complaint._id,
-          complaintNumber: complaint.complaintNumber,
-          category: complaint.category,
-        });
 
         await logAuditAction({
           action: 'SLA_BREACH_DETECTED',

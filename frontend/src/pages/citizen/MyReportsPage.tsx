@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   FilePlus2,
@@ -21,7 +21,9 @@ import { Complaint, ComplaintStatus } from '../../types';
 
 export default function MyReportsPage() {
   const { t } = useTranslation();
+  const location = useLocation();
   const { isOnline, drafts, deleteDraft } = useOffline();
+  const [noticeMessage, setNoticeMessage] = useState<string | null>((location.state as any)?.notice || null);
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -50,10 +52,16 @@ export default function MyReportsPage() {
 
   const filterTabs = [
     { key: 'all', label: t('myReports.tabAll') },
-    { key: 'submitted', label: t('status.submitted') },
-    { key: 'in_progress', label: t('status.in_progress') },
-    { key: 'verification_pending', label: t('status.verification_pending') },
-    { key: 'resolved', label: t('status.resolved') },
+    { key: 'submitted', label: t('status.submitted', { defaultValue: 'Submitted' }) },
+    { key: 'validated', label: t('status.validated', { defaultValue: 'Validated' }) },
+    { key: 'routed', label: t('status.routed', { defaultValue: 'Routed' }) },
+    { key: 'assigned', label: t('status.assigned', { defaultValue: 'Assigned' }) },
+    { key: 'in_progress', label: t('status.in_progress', { defaultValue: 'In Progress' }) },
+    { key: 'resolution_submitted', label: t('status.resolution_submitted', { defaultValue: 'Resolution Submitted' }) },
+    { key: 'verification_pending', label: t('status.verification_pending', { defaultValue: 'Verification Pending' }) },
+    { key: 'reopened', label: t('status.reopened', { defaultValue: 'Reopened' }) },
+    { key: 'resolved', label: t('status.resolved', { defaultValue: 'Resolved' }) },
+    { key: 'rejected', label: t('status.rejected', { defaultValue: 'Rejected' }) },
   ];
 
   return (
@@ -77,6 +85,20 @@ export default function MyReportsPage() {
           <span>{t('home.ctaReport')}</span>
         </Link>
       </div>
+
+      {/* Navigation / Offline Notice Banner */}
+      {noticeMessage && (
+        <div className="p-3.5 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-900 text-xs flex items-center justify-between gap-2">
+          <span className="font-semibold">{noticeMessage}</span>
+          <button
+            type="button"
+            onClick={() => setNoticeMessage(null)}
+            className="font-bold hover:underline shrink-0 cursor-pointer"
+          >
+            {t('common.dismiss')}
+          </button>
+        </div>
+      )}
 
       {/* Offline Drafts Alert Section */}
       {drafts.length > 0 && (
@@ -104,7 +126,7 @@ export default function MyReportsPage() {
                   <button
                     onClick={() => deleteDraft(draft.id)}
                     className="text-red-600 hover:text-red-800 p-1 cursor-pointer"
-                    title="Delete Draft"
+                    title={t('myReportsExtra.deleteDraft')}
                   >
                     <Trash2 size={14} />
                   </button>

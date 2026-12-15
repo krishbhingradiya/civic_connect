@@ -90,6 +90,20 @@ export interface IComplaint extends Document {
 
   // Resolution & Verification
   resolutionEvidence?: IResolutionEvidence;
+  resolutionAttempts?: Array<
+    IResolutionEvidence & {
+      attemptNumber: number;
+      decision?: 'approved' | 'rejected' | 'more_info_requested';
+      reviewedBy?: mongoose.Types.ObjectId;
+      reviewedAt?: Date;
+      rejectionReason?: string;
+    }
+  >;
+  workStartedAt?: Date;
+  latestProgressPercent?: number;
+  lastRejectionReason?: string;
+  lastRejectedAt?: Date;
+  lastRejectedBy?: mongoose.Types.ObjectId;
   satisfactionRating?: number;
   resolutionFeedback?: IResolutionFeedback;
   resolvedAt?: Date;
@@ -352,6 +366,55 @@ const complaintSchema = new Schema<IComplaint>(
     },
     resolvedAt: Date,
     closedAt: Date,
+    workStartedAt: Date,
+    latestProgressPercent: {
+      type: Number,
+      min: 0,
+      max: 100,
+    },
+    lastRejectionReason: String,
+    lastRejectedAt: Date,
+    lastRejectedBy: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+    },
+    resolutionAttempts: [
+      {
+        attemptNumber: Number,
+        photos: [String],
+        videos: [String],
+        evidenceType: {
+          type: String,
+          enum: ['LIVE_PHOTO', 'LIVE_VIDEO'],
+        },
+        description: String,
+        resolvedBy: {
+          type: Schema.Types.ObjectId,
+          ref: 'User',
+        },
+        resolvedAt: Date,
+        aiVerificationScore: Number,
+        aiVerificationStatus: String,
+        aiVerificationReason: String,
+        capturedLocation: {
+          latitude: Number,
+          longitude: Number,
+          accuracy: Number,
+          address: String,
+          ward: String,
+        },
+        decision: {
+          type: String,
+          enum: ['approved', 'rejected', 'more_info_requested'],
+        },
+        reviewedBy: {
+          type: Schema.Types.ObjectId,
+          ref: 'User',
+        },
+        reviewedAt: Date,
+        rejectionReason: String,
+      },
+    ],
     idempotencyKey: {
       type: String,
       sparse: true,
@@ -365,6 +428,9 @@ const complaintSchema = new Schema<IComplaint>(
 
 // Geospatial & Compound Indexes for high-performance municipal queries
 complaintSchema.index({ location: '2dsphere' });
+complaintSchema.index({ createdAt: -1 });
+complaintSchema.index({ status: 1, createdAt: -1 });
+complaintSchema.index({ category: 1, status: 1, createdAt: -1 });
 complaintSchema.index({ department: 1, status: 1, priority: 1, createdAt: -1 });
 complaintSchema.index({ status: 1, priority: 1, createdAt: -1 });
 complaintSchema.index({ departmentId: 1, status: 1 });

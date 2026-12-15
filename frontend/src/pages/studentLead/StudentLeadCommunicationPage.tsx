@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 import {
   MessageSquare,
   Send,
@@ -29,6 +30,7 @@ interface IMessage {
 }
 
 export default function StudentLeadCommunicationPage() {
+  const toast = useToast();
   const [activeChannel, setActiveChannel] = useState<'faculty' | 'industry' | 'team'>('faculty');
   const [messages, setMessages] = useState<IMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -82,7 +84,7 @@ export default function StudentLeadCommunicationPage() {
         await fetchMessages();
       }
     } catch (err: any) {
-      alert(err.response?.data?.message || 'Failed to dispatch message.');
+      toast.error(err.response?.data?.message || 'Failed to dispatch message.');
     } finally {
       setSending(false);
     }

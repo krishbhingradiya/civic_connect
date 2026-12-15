@@ -15,12 +15,17 @@ import {
   X,
   Loader2,
   KeyRound,
+  Sparkles,
+  ArrowLeft,
+  ArrowRight,
+  Check,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import GovernmentCaptcha from '../../components/common/GovernmentCaptcha';
 import GovernmentUtilityBar from '../../components/common/GovernmentUtilityBar';
 import { NationalEmblem, DigitalIndiaLogo, SwachhBharatLogo } from '../../components/common/GovernmentBrandLogos';
+import { getLocalizedPersonName } from '../../utils/nameTransliterator';
 
 export default function RegisterPage() {
   const { t, i18n } = useTranslation();
@@ -42,22 +47,28 @@ export default function RegisterPage() {
   const [isOtpSending, setIsOtpSending] = useState(false);
   const [isOtpVerifying, setIsOtpVerifying] = useState(false);
   const [showOtpModal, setShowOtpModal] = useState(false);
-  const [otpInput, setOtpInput] = useState('');
+  const [otpModalStage, setOtpModalStage] = useState<'entry' | 'celebration'>('entry');
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
+  const [otpShake, setOtpShake] = useState(false);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [otpSuccessMessage, setOtpSuccessMessage] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [otpExpirySeconds, setOtpExpirySeconds] = useState(300); // 5 minutes
 
+  // Account Created Emoji Celebration Modal state
+  const [showAccountCreatedPopup, setShowAccountCreatedPopup] = useState(false);
+
   const [agreedToTerms, setAgreedToTerms] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const otpInputRef = useRef<HTMLInputElement>(null);
+  const otpBoxRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const otpInput = otpDigits.join('');
 
   // Countdown timer for Resend Cooldown and OTP Expiry
   useEffect(() => {
-    let timer: NodeJS.Timeout;
-    if (showOtpModal) {
+    let timer: ReturnType<typeof setInterval>;
+    if (showOtpModal && otpModalStage === 'entry') {
       timer = setInterval(() => {
         setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
         setOtpExpirySeconds((prev) => (prev > 0 ? prev - 1 : 0));
@@ -66,16 +77,97 @@ export default function RegisterPage() {
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [showOtpModal]);
+  }, [showOtpModal, otpModalStage]);
 
-  // Focus OTP input when modal opens
+  // Focus first OTP box when modal opens
   useEffect(() => {
-    if (showOtpModal) {
+    if (showOtpModal && otpModalStage === 'entry') {
       setTimeout(() => {
-        otpInputRef.current?.focus();
-      }, 100);
+        otpBoxRefs.current[0]?.focus();
+      }, 120);
     }
-  }, [showOtpModal]);
+  }, [showOtpModal, otpModalStage]);
+
+  // Auto-navigate to portal cleanly after Account Created Emoji Celebration
+  useEffect(() => {
+    if (!showAccountCreatedPopup) return;
+    const redirectTimer = setTimeout(() => {
+      navigate('/profile');
+    }, 2600);
+    return () => clearTimeout(redirectTimer);
+  }, [showAccountCreatedPopup, navigate]);
+
+  const triggerOtpShake = () => {
+    setOtpShake(true);
+    setTimeout(() => setOtpShake(false), 420);
+  };
+
+  const handleOtpDigitChange = (index: number, rawValue: string) => {
+    const cleanDigits = rawValue.replace(/\D/g, '');
+    setOtpError(null);
+
+    if (!cleanDigits) {
+      const next = [...otpDigits];
+      next[index] = '';
+      setOtpDigits(next);
+      return;
+    }
+
+    // Handle multi-digit paste or fast mobile keyboard fill inside onChange
+    if (cleanDigits.length > 1) {
+      const next = [...otpDigits];
+      for (let i = 0; i < 6; i++) {
+        if (index + i < 6 && cleanDigits[i]) {
+          next[index + i] = cleanDigits[i];
+        }
+      }
+      setOtpDigits(next);
+      const nextFocus = Math.min(5, index + cleanDigits.length);
+      otpBoxRefs.current[nextFocus]?.focus();
+      return;
+    }
+
+    const next = [...otpDigits];
+    next[index] = cleanDigits;
+    setOtpDigits(next);
+    if (index < 5) {
+      otpBoxRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace') {
+      if (otpDigits[index]) {
+        const next = [...otpDigits];
+        next[index] = '';
+        setOtpDigits(next);
+      } else if (index > 0) {
+        const next = [...otpDigits];
+        next[index - 1] = '';
+        setOtpDigits(next);
+        otpBoxRefs.current[index - 1]?.focus();
+      }
+      e.preventDefault();
+    } else if (e.key === 'ArrowLeft' && index > 0) {
+      otpBoxRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && index < 5) {
+      otpBoxRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    e.preventDefault();
+    const next = ['', '', '', '', '', ''];
+    for (let i = 0; i < pasted.length; i++) {
+      next[i] = pasted[i];
+    }
+    setOtpDigits(next);
+    setOtpError(null);
+    const focusIdx = Math.min(5, pasted.length - 1);
+    otpBoxRefs.current[focusIdx]?.focus();
+  };
 
   // Reset verification if citizen edits email address
   const handleEmailChange = (newEmail: string) => {
@@ -116,8 +208,9 @@ export default function RegisterPage() {
       });
 
       if (res.data.success) {
+        setOtpModalStage('entry');
         setShowOtpModal(true);
-        setOtpInput('');
+        setOtpDigits(['', '', '', '', '', '']);
         setResendCooldown(60);
         setOtpExpirySeconds(300);
         setOtpSuccessMessage(res.data.message || 'OTP sent successfully.');
@@ -145,7 +238,9 @@ export default function RegisterPage() {
       if (res.data.success) {
         setResendCooldown(60);
         setOtpExpirySeconds(300);
+        setOtpDigits(['', '', '', '', '', '']);
         setOtpSuccessMessage('A fresh 6-digit OTP has been sent to your email.');
+        setTimeout(() => otpBoxRefs.current[0]?.focus(), 80);
       }
     } catch (err: any) {
       setOtpError(getErrorMessage(err));
@@ -160,7 +255,8 @@ export default function RegisterPage() {
     const cleanOtp = otpInput.trim();
 
     if (!cleanOtp || cleanOtp.length !== 6) {
-      setOtpError('Please enter the complete 6-digit OTP code.');
+      setOtpError(t('auth.otpFillAll'));
+      triggerOtpShake();
       return;
     }
 
@@ -175,13 +271,15 @@ export default function RegisterPage() {
 
       if (res.data.success && res.data.verified) {
         setIsEmailVerified(true);
-        setShowOtpModal(false);
         setError(null);
+        setOtpModalStage('celebration');
       } else {
         setOtpError(res.data.message || 'Invalid or expired OTP.');
+        triggerOtpShake();
       }
     } catch (err: any) {
       setOtpError(getErrorMessage(err));
+      triggerOtpShake();
     } finally {
       setIsOtpVerifying(false);
     }
@@ -229,7 +327,7 @@ export default function RegisterPage() {
 
       if (res.data.success) {
         login(res.data.data.token, res.data.data.user);
-        navigate('/');
+        setShowAccountCreatedPopup(true);
       }
     } catch (err: any) {
       setError(getErrorMessage(err));
@@ -324,7 +422,18 @@ export default function RegisterPage() {
       {/* 5. Main Form Container */}
       <main className="relative z-20 flex-1 flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8">
 
-        <div className="w-full max-w-lg lg:max-w-xl mx-auto">
+        <div className="w-full max-w-lg lg:max-w-xl mx-auto space-y-3">
+          {/* Back to Landing Page Button */}
+          <div>
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold backdrop-blur-xs transition-all shadow-sm"
+            >
+              <ArrowLeft size={14} className="text-amber-300" />
+              <span>{t('auth.backToHome')}</span>
+            </Link>
+          </div>
+
           {/* Official Government Form Card */}
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden text-slate-900">
             {/* Top Tricolor Ribbon on Card */}
@@ -386,7 +495,7 @@ export default function RegisterPage() {
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       required
-                      placeholder="e.g. Rahul Mehta"
+                      placeholder="e.g. Aarav Patel"
                       className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-700 focus:bg-white transition-colors"
                     />
                   </div>
@@ -418,9 +527,9 @@ export default function RegisterPage() {
                     />
                     <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
                       {isEmailVerified ? (
-                        <span className="flex items-center gap-1 text-emerald-800 bg-emerald-100 border border-emerald-300 font-bold px-2.5 py-1 rounded text-[11px]">
+                        <span className="flex items-center gap-1 text-emerald-800 bg-emerald-100 border border-emerald-300 font-bold px-2.5 py-1 rounded text-[11px] animate-digit-pop">
                           <CheckCircle2 size={13} className="text-emerald-600" />
-                          Govt Verified
+                          <span>{t('auth.govtVerified')}</span>
                         </span>
                       ) : (
                         <button
@@ -432,10 +541,10 @@ export default function RegisterPage() {
                           {isOtpSending ? (
                             <>
                               <Loader2 size={11} className="animate-spin" />
-                              <span>Sending...</span>
+                              <span>{t('auth.sendingOtp')}</span>
                             </>
                           ) : (
-                            <span>Verify with OTP</span>
+                            <span>{t('auth.verifyWithOtpBtn')}</span>
                           )}
                         </button>
                       )}
@@ -444,7 +553,7 @@ export default function RegisterPage() {
                   {!isEmailVerified && (
                     <p className="text-[10px] text-slate-500 mt-1 flex items-center gap-1">
                       <ShieldCheck size={12} className="text-blue-900 shrink-0" />
-                      <span>Click <strong>Verify with OTP</strong> to validate via official email gateway.</span>
+                      <span>{t('auth.otpClickHint')}</span>
                     </p>
                   )}
                 </div>
@@ -554,11 +663,22 @@ export default function RegisterPage() {
               </form>
 
               {/* Already have an account */}
-              <div className="text-center pt-1 text-xs text-slate-600 border-t border-slate-100">
-                <span>{t('auth.alreadyHaveAccount', 'Already have an account?')} </span>
-                <Link to="/login" className="text-blue-900 font-bold hover:underline">
-                  {t('auth.signInHere', 'Sign In to Citizen Portal →')}
-                </Link>
+              <div className="text-center pt-2 text-xs text-slate-600 border-t border-slate-100 space-y-1.5">
+                <div>
+                  <span>{t('auth.alreadyHaveAccount', 'Already have an account?')} </span>
+                  <Link to="/login" className="text-blue-900 font-bold hover:underline">
+                    {t('auth.signInHere', 'Sign In to Citizen Portal →')}
+                  </Link>
+                </div>
+                <div>
+                  <Link
+                    to="/"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-blue-900 transition-colors"
+                  >
+                    <ArrowLeft size={12} />
+                    <span>{t('auth.backToHome')}</span>
+                  </Link>
+                </div>
               </div>
 
               {/* Government Portal Trust Indicators */}
@@ -591,114 +711,291 @@ export default function RegisterPage() {
         </div>
       </main>
 
-      {/* Government-Style OTP Verification Modal */}
+      {/* Animated OTP Verification Modal + Emoji Celebration Stage */}
       {showOtpModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-300 w-full max-w-sm overflow-hidden text-slate-900 animate-in fade-in zoom-in-95 duration-150">
-            {/* Modal Header */}
-            <div className="bg-[#0a2540] text-white px-5 py-4 flex items-center justify-between border-b-2 border-blue-900">
-              <div className="flex items-center gap-2">
-                <KeyRound size={18} className="text-blue-300" />
-                <h3 className="font-bold text-sm">Verify Email Address</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowOtpModal(false)}
-                className="text-slate-300 hover:text-white p-1 rounded transition-colors cursor-pointer"
-              >
-                <X size={16} />
-              </button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200/90 w-full max-w-md overflow-hidden text-slate-900 transform transition-all animate-digit-pop">
+            {/* National Tricolor Accent */}
+            <div className="h-1.5 w-full flex">
+              <div className="bg-[#FF9933] flex-1" />
+              <div className="bg-white flex-1" />
+              <div className="bg-[#138808] flex-1" />
             </div>
 
-            {/* Modal Body */}
-            <div className="p-5 space-y-4">
-              <div className="text-center">
-                <p className="text-xs text-slate-600">
-                  A 6-digit verification code has been sent to:
-                </p>
-                <p className="text-xs font-bold text-blue-950 mt-0.5">
-                  {maskEmail(email)}
-                </p>
-              </div>
-
-              {otpSuccessMessage && (
-                <div className="p-2.5 bg-blue-50 border border-blue-200 rounded text-[11px] text-blue-800 text-center font-medium">
-                  {otpSuccessMessage}
-                </div>
-              )}
-
-              {otpError && (
-                <div className="p-2.5 bg-red-50 border border-red-200 rounded text-[11px] text-red-800 flex items-center gap-2">
-                  <AlertTriangle size={14} className="shrink-0 text-red-600" />
-                  <span>{otpError}</span>
-                </div>
-              )}
-
-              <form onSubmit={handleVerifyOtp} className="space-y-4">
-                <div>
-                  <label className="block text-center font-bold text-xs text-slate-700 mb-1.5 uppercase tracking-wider text-[10px]">
-                    Enter 6-Digit OTP Code
-                  </label>
-                  <input
-                    ref={otpInputRef}
-                    type="text"
-                    maxLength={6}
-                    value={otpInput}
-                    onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
-                    placeholder="• • • • • •"
-                    className="w-full text-center tracking-[0.4em] font-mono font-extrabold text-xl py-2.5 bg-slate-50 border-2 border-blue-800 rounded-md focus:outline-none focus:bg-white text-slate-900 transition-colors"
-                  />
+            {otpModalStage === 'entry' ? (
+              <>
+                {/* Modal Header */}
+                <div className="bg-gradient-to-r from-[#0a2540] via-[#133863] to-[#0f2f54] text-white px-5 py-4 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-300/40 flex items-center justify-center text-lg shadow-inner">
+                      🔐
+                    </div>
+                    <div>
+                      <h3 className="font-extrabold text-sm tracking-tight flex items-center gap-1.5">
+                        <span>{t('auth.otpModalTitle')}</span>
+                      </h3>
+                      <p className="text-[10px] text-cyan-200 font-medium flex items-center gap-1">
+                        <ShieldCheck size={11} className="text-emerald-400" />
+                        <span>{t('auth.otpModalTag')}</span>
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowOtpModal(false)}
+                    className="text-slate-300 hover:text-white hover:bg-white/10 p-1.5 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <X size={16} />
+                  </button>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={isOtpVerifying || otpInput.length !== 6}
-                  className="w-full py-2.5 bg-blue-900 hover:bg-blue-800 text-white font-bold text-xs rounded-md shadow disabled:opacity-50 transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  {isOtpVerifying ? (
-                    <>
-                      <Loader2 size={14} className="animate-spin" />
-                      <span>Verifying...</span>
-                    </>
-                  ) : (
-                    <>
-                      <ShieldCheck size={15} />
-                      <span>Verify OTP</span>
-                    </>
+                {/* Modal Body */}
+                <div className="p-6 space-y-5">
+                  <div className="text-center space-y-1.5">
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-[11px] font-semibold text-blue-900">
+                      <span className="animate-bounce">📩</span>
+                      <span>{t('auth.otpSentTo')}</span>
+                    </div>
+                    <p className="text-sm font-extrabold text-[#0a2540] font-mono tracking-tight">
+                      {maskEmail(email)}
+                    </p>
+                  </div>
+
+                  {otpSuccessMessage && (
+                    <div className="p-2.5 bg-emerald-50/90 border border-emerald-200 rounded-xl text-[11px] text-emerald-900 text-center font-semibold flex items-center justify-center gap-1.5">
+                      <span>✨</span>
+                      <span>{otpSuccessMessage}</span>
+                    </div>
                   )}
-                </button>
-              </form>
 
-              {/* Expiry & Resend Section */}
-              <div className="border-t border-slate-100 pt-3 space-y-2 text-center text-xs">
-                <div className="flex items-center justify-center gap-1.5 text-slate-500 text-[11px]">
-                  <Clock size={13} className="text-slate-400" />
-                  <span>
-                    OTP expires in{' '}
-                    <strong className={otpExpirySeconds < 60 ? 'text-red-600' : 'text-slate-800'}>
-                      {formatTime(otpExpirySeconds)}
-                    </strong>
+                  {otpError && (
+                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-800 flex items-center gap-2 font-semibold">
+                      <AlertTriangle size={15} className="shrink-0 text-rose-600" />
+                      <span>{otpError}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleVerifyOtp} className="space-y-5">
+                    <div className="space-y-2.5">
+                      <label className="block text-center font-extrabold text-[10px] text-slate-600 uppercase tracking-widest">
+                        {t('auth.otpEnterCodeLabel')}
+                      </label>
+
+                      {/* 6 Individual Animated Segmented OTP Boxes */}
+                      <div
+                        className={`flex items-center justify-center gap-2 sm:gap-2.5 ${
+                          otpShake ? 'animate-otp-shake' : ''
+                        }`}
+                      >
+                        {otpDigits.map((digit, idx) => {
+                          const isFilled = Boolean(digit);
+                          return (
+                            <input
+                              key={idx}
+                              ref={(el) => {
+                                otpBoxRefs.current[idx] = el;
+                              }}
+                              type="text"
+                              inputMode="numeric"
+                              autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                              maxLength={6}
+                              value={digit}
+                              onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
+                              onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                              onPaste={handleOtpPaste}
+                              aria-label={`OTP digit ${idx + 1}`}
+                              className={`w-11 h-13 sm:w-12 sm:h-14 text-center font-mono font-black text-xl sm:text-2xl rounded-xl border-2 transition-all duration-150 focus:outline-none ${
+                                otpError
+                                  ? 'border-rose-400 bg-rose-50/50 text-rose-900 focus:border-rose-600 focus:ring-4 focus:ring-rose-500/20'
+                                  : isFilled
+                                  ? 'border-emerald-500 bg-gradient-to-b from-emerald-50 to-white text-[#0a2540] shadow-sm scale-[1.03] animate-digit-pop focus:border-blue-700 focus:ring-4 focus:ring-blue-600/20'
+                                  : 'border-slate-300 bg-slate-50 text-slate-900 focus:border-[#0a2540] focus:bg-white focus:scale-105 focus:shadow-md focus:ring-4 focus:ring-blue-900/15'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isOtpVerifying || otpInput.length !== 6}
+                      className={`w-full py-3 rounded-xl font-extrabold text-xs shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                        otpInput.length === 6 && !isOtpVerifying
+                          ? 'bg-gradient-to-r from-[#0a2540] via-[#123c69] to-[#0f766e] hover:brightness-110 text-white shadow-lg scale-[1.01]'
+                          : 'bg-slate-200 text-slate-500 disabled:cursor-not-allowed'
+                      }`}
+                    >
+                      {isOtpVerifying ? (
+                        <>
+                          <Loader2 size={15} className="animate-spin" />
+                          <span>{t('auth.otpVerifying')}</span>
+                        </>
+                      ) : (
+                        <>
+                          <ShieldCheck size={16} className="text-amber-300" />
+                          <span>{t('auth.otpVerifyBtn')}</span>
+                        </>
+                      )}
+                    </button>
+                  </form>
+
+                  {/* Circular Countdown Progress + Resend */}
+                  <div className="border-t border-slate-100 pt-4 space-y-2.5 text-center text-xs">
+                    <div className="inline-flex items-center justify-center gap-2 px-3 py-1.5 rounded-full bg-slate-50 border border-slate-200 text-[11px]">
+                      <svg className="w-4 h-4 -rotate-90" viewBox="0 0 24 24">
+                        <circle
+                          cx="12"
+                          cy="12"
+                          r="9"
+                          stroke="#e2e8f0"
+                          strokeWidth="3"
+                          fill="none"
+                        />
+                        <circle
+                          cx="12"
+                          cy="12"
+                          r="9"
+                          stroke={otpExpirySeconds < 60 ? '#dc2626' : '#0284c7'}
+                          strokeWidth="3"
+                          fill="none"
+                          strokeDasharray={56.5}
+                          strokeDashoffset={56.5 * (1 - otpExpirySeconds / 300)}
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                      <span className="text-slate-600 font-medium">
+                        {t('auth.otpExpiresIn')}{' '}
+                        <strong
+                          className={`font-mono ${
+                            otpExpirySeconds < 60 ? 'text-rose-600' : 'text-[#0a2540]'
+                          }`}
+                        >
+                          {formatTime(otpExpirySeconds)}
+                        </strong>
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] text-slate-600">
+                      <span>{t('auth.otpDidntReceive')} </span>
+                      {resendCooldown > 0 ? (
+                        <span className="text-slate-400 font-semibold">
+                          {t('auth.otpResendIn', { sec: resendCooldown })}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleResendOtp}
+                          disabled={isOtpSending}
+                          className="text-blue-900 font-extrabold hover:underline cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <RotateCw size={11} className={isOtpSending ? 'animate-spin' : ''} />
+                          <span>{t('auth.otpResendBtn')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </>
+            ) : (
+              /* Stage 2: Emoji Celebration Popup Right After OTP Verification */
+              <div className="p-7 text-center space-y-5 relative overflow-hidden bg-gradient-to-b from-emerald-50/70 via-white to-blue-50/50">
+                <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-around text-2xl opacity-85">
+                  <span className="animate-confetti-float" style={{ animationDelay: '0s' }}>🎉</span>
+                  <span className="animate-confetti-float" style={{ animationDelay: '0.35s' }}>✨</span>
+                  <span className="animate-confetti-float" style={{ animationDelay: '0.7s' }}>🛡️</span>
+                  <span className="animate-confetti-float" style={{ animationDelay: '1.05s' }}>🎊</span>
+                </div>
+
+                <div className="relative mx-auto w-20 h-20 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center shadow-xl border-4 border-white animate-emoji-pop">
+                  <span className="text-4xl" role="img" aria-label="Verified">
+                    ✅
                   </span>
                 </div>
 
-                <div className="text-[11px] text-slate-600">
-                  <span>Didn't receive the code? </span>
-                  {resendCooldown > 0 ? (
-                    <span className="text-slate-400 font-medium">
-                      Resend in {resendCooldown}s
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleResendOtp}
-                      disabled={isOtpSending}
-                      className="text-blue-900 font-bold hover:underline cursor-pointer inline-flex items-center gap-1"
-                    >
-                      <RotateCw size={11} className={isOtpSending ? 'animate-spin' : ''} />
-                      Resend OTP
-                    </button>
-                  )}
+                <div className="space-y-1.5">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-[11px] font-extrabold">
+                    <Check size={12} strokeWidth={3} />
+                    <span>{t('auth.govtVerified')}</span>
+                    <span>🥳</span>
+                  </div>
+                  <h3 className="text-xl font-black text-[#0a2540] tracking-tight pt-1">
+                    {t('auth.otpEmojiTitle')} 🎉
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed max-w-xs mx-auto">
+                    {t('auth.otpEmojiSub', { email: maskEmail(email) })}
+                  </p>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowOtpModal(false)}
+                  className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-[#0a2540] hover:brightness-110 text-white font-extrabold text-xs shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <span>{t('auth.otpEmojiContinue')}</span>
+                  <span>🚀</span>
+                  <ArrowRight size={15} />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Celebratory Emoji Popup After Citizen Account Created */}
+      {showAccountCreatedPopup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden text-slate-900 animate-digit-pop relative">
+            <div className="h-1.5 w-full flex">
+              <div className="bg-[#FF9933] flex-1" />
+              <div className="bg-white flex-1" />
+              <div className="bg-[#138808] flex-1" />
+            </div>
+
+            <div className="p-8 text-center space-y-5 relative overflow-hidden bg-gradient-to-b from-amber-50/60 via-white to-emerald-50/50">
+              <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-around text-2xl">
+                <span className="animate-confetti-float" style={{ animationDelay: '0s' }}>🎉</span>
+                <span className="animate-confetti-float" style={{ animationDelay: '0.25s' }}>🇮🇳</span>
+                <span className="animate-confetti-float" style={{ animationDelay: '0.55s' }}>✨</span>
+                <span className="animate-confetti-float" style={{ animationDelay: '0.85s' }}>🙌</span>
+                <span className="animate-confetti-float" style={{ animationDelay: '1.15s' }}>🎊</span>
+              </div>
+
+              <div className="mx-auto w-24 h-24 rounded-full bg-gradient-to-br from-[#0a2540] via-blue-700 to-emerald-600 flex items-center justify-center shadow-xl border-4 border-white animate-emoji-pop">
+                <span className="text-5xl" role="img" aria-label="Celebration">
+                  🏛️
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-[11px] font-extrabold">
+                  <Sparkles size={12} className="text-amber-600" />
+                  <span>{t('auth.govtVerified')}</span>
+                  <span>✅</span>
+                </div>
+                <h2 className="text-2xl font-black text-[#0a2540] tracking-tight">
+                  {t('auth.accountEmojiTitle')} 🥳
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  {t('auth.accountEmojiSub', {
+                    name: getLocalizedPersonName(name, i18n.language || 'en') || name,
+                  })}
+                </p>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => navigate('/profile')}
+                  className="w-full py-3 rounded-xl bg-gradient-to-r from-[#0a2540] to-emerald-700 hover:brightness-110 text-white font-extrabold text-xs shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <span>{t('auth.accountEmojiContinue')}</span>
+                  <span>🚀</span>
+                  <ArrowRight size={15} />
+                </button>
+                <p className="text-[11px] text-slate-500 font-medium">
+                  {t('auth.accountEmojiAuto')}
+                </p>
               </div>
             </div>
           </div>

@@ -24,9 +24,11 @@ import {
   Check,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 import KPIStatCard from '../../components/common/KPIStatCard';
 
 export default function FacultyProfilePage() {
+  const toast = useToast();
   const [profile, setProfile] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
@@ -83,7 +85,7 @@ export default function FacultyProfilePage() {
         setIsEditing(false);
       }
     } catch (err) {
-      alert('Failed to update profile.');
+      toast.error('Failed to update profile.');
     } finally {
       setSaving(false);
     }

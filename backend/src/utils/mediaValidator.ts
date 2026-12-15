@@ -1,7 +1,9 @@
 /**
  * Media Validation Utility for CivicConnect Backend
- * Enforces file size, MIME type, file integrity, and container-level video duration limits.
+ * Enforces file size, MIME type, binary magic-byte integrity, cryptographic hashing,
+ * and container-level video duration limits.
  */
+import crypto from 'crypto';
 
 export const MAX_EVIDENCE_FILES = 5;
 export const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
@@ -139,4 +141,117 @@ function parseWebmDuration(buffer: Buffer): number | null {
   }
 
   return null;
+}
+
+export interface ImageSignatureValidation {
+  valid: boolean;
+  detectedMime?: 'image/jpeg' | 'image/png' | 'image/webp';
+  reason?: string;
+}
+
+/**
+ * Validates actual binary image magic bytes & minimum structural size instead of trusting filename or MIME header.
+ */
+export function validateImageBufferSignature(
+  buffer?: Buffer | null,
+  claimedMime?: string
+): ImageSignatureValidation {
+  if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return { valid: false, reason: 'Uploaded image file is empty.' };
+  }
+
+  // Reject tiny truncated/corrupt payloads that cannot hold a real photograph
+  if (buffer.length < 64) {
+    return { valid: false, reason: 'Uploaded image file is corrupted or incomplete.' };
+  }
+
+  let detectedMime: 'image/jpeg' | 'image/png' | 'image/webp' | undefined;
+
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    detectedMime = 'image/jpeg';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  else if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    detectedMime = 'image/png';
+  }
+  // WebP: RIFF....WEBP
+  else if (
+    buffer.toString('ascii', 0, 4) === 'RIFF' &&
+    buffer.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    detectedMime = 'image/webp';
+  }
+
+  if (!detectedMime) {
+    return {
+      valid: false,
+      reason: 'File is not a valid JPEG, PNG, or WebP photograph (corrupted or unsupported binary format).',
+    };
+  }
+
+  if (claimedMime) {
+    const normalizedClaim = claimedMime.trim().toLowerCase().replace('image/jpg', 'image/jpeg');
+    if (normalizedClaim.startsWith('image/') && ALLOWED_IMAGE_MIMES.includes(normalizedClaim)) {
+      if (normalizedClaim !== detectedMime) {
+        return {
+          valid: false,
+          reason: `Uploaded file binary content (${detectedMime}) does not match declared type (${claimedMime}).`,
+        };
+      }
+    } else if (!normalizedClaim.startsWith('image/')) {
+      return { valid: false, reason: `Unsupported media type: ${claimedMime}.` };
+    }
+  }
+
+  return { valid: true, detectedMime };
+}
+
+export function normalizeDescriptionForValidation(description: string): string {
+  return String(description || '')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+export function computeDescriptionHash(description: string): string {
+  const normalized = normalizeDescriptionForValidation(description);
+  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
+export function computeEvidenceHash(imageBuffers: Buffer[]): string {
+  const perFileHashes = imageBuffers.map((buf) =>
+    crypto.createHash('sha256').update(buf).digest('hex')
+  );
+  return crypto
+    .createHash('sha256')
+    .update(`${perFileHashes.length}:${perFileHashes.join('|')}`, 'utf8')
+    .digest('hex');
+}
+
+export function computeTokenHash(rawToken: string): string {
+  return crypto.createHash('sha256').update(String(rawToken || ''), 'utf8').digest('hex');
+}
+
+export function computeTitleHash(title?: string): string {
+  const normalized = String(title || '').trim().replace(/\s+/g, ' ');
+  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
+export function computeLocationHash(lat?: number, lng?: number): string {
+  if (lat === undefined || lng === undefined || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return '';
+  }
+  return crypto
+    .createHash('sha256')
+    .update(`${lat.toFixed(5)},${lng.toFixed(5)}`, 'utf8')
+    .digest('hex');
 }

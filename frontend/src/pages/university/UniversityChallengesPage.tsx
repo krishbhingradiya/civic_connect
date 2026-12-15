@@ -17,8 +17,10 @@ import {
   Compass,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function UniversityChallengesPage() {
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'all' | 'assigned' | 'under_review' | 'accepted' | 'rejected' | 'priority'>('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -55,7 +57,7 @@ export default function UniversityChallengesPage() {
         if (selectedItem) setSelectedItem(null);
       }
     } catch (err: any) {
-      alert('Failed to update challenge status');
+      toast.error('Failed to update challenge status');
     }
   };
 

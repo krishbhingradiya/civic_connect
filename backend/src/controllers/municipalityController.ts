@@ -3,11 +3,18 @@ import { Complaint } from '../models/Complaint';
 import { Ward } from '../models/Ward';
 import { Department } from '../models/Department';
 import { User } from '../models/User';
+import { Notification } from '../models/Notification';
 import { ComplaintStatusHistory } from '../models/ComplaintStatusHistory';
 import { ComplaintAssignment } from '../models/ComplaintAssignment';
 import { createNotification, emitToRole, emitToUser } from '../services/notificationService';
 import mongoose from 'mongoose';
+import { env } from '../config/env';
 import { registerAssignedChallengeToFieldWorker, mapComplaintCategory } from './fieldWorkerController';
+import { enrichDocsWithRefs } from '../utils/refCache';
+import { transitionComplaintStatus, LifecycleError } from '../services/complaintLifecycleService';
+import { assignWorkerToComplaint } from '../services/assignmentService';
+import { routeComplaintToDepartment } from '../services/departmentRoutingService';
+import { municipalReviewCompletion } from '../services/resolutionWorkflowService';
 
 export function mapComplaintStatusToValidation(status?: string): string {
   switch (status?.toLowerCase()) {
@@ -15,15 +22,19 @@ export function mapComplaintStatusToValidation(status?: string): string {
     case 'acknowledged':
       return 'New';
     case 'validated':
-    case 'routed':
       return 'Validated';
+    case 'routed':
+      return 'Routed';
     case 'assigned':
       return 'Assigned';
     case 'in_progress':
       return 'In Progress';
     case 'resolution_submitted':
-    case 'verification_pending':
       return 'Resolution Submitted';
+    case 'verification_pending':
+      return 'Verification Pending';
+    case 'reopened':
+      return 'Reopened';
     case 'resolved':
     case 'closed':
       return 'Resolved';
@@ -1025,57 +1036,108 @@ let municipalProfileStore = {
 // ==========================================
 export async function getMunicipalityDashboard(req: Request, res: Response) {
   try {
-    const [
-      totalCount,
-      newCount,
-      pendingValCount,
-      verifiedCount,
-      assignedCount,
-      inProgressCount,
-      resSubmittedCount,
-      resolvedCount,
-      rejectedCount,
-      escalatedCount,
-      slaBreachedCount,
-      fieldOfficers,
-    ] = await Promise.all([
-      Complaint.countDocuments(),
-      Complaint.countDocuments({ status: { $in: ['submitted', 'acknowledged', 'routed'] } }),
-      Complaint.countDocuments({ status: { $in: ['submitted', 'acknowledged', 'routed', 'pending'] } }),
-      Complaint.countDocuments({ status: 'verified' }),
-      Complaint.countDocuments({ status: 'assigned' }),
-      Complaint.countDocuments({ status: 'in_progress' }),
-      Complaint.countDocuments({ status: { $in: ['resolution_submitted', 'verification_pending'] } }),
-      Complaint.countDocuments({ status: { $in: ['resolved', 'closed'] } }),
-      Complaint.countDocuments({ status: 'rejected' }),
-      Complaint.countDocuments({ status: 'escalated' }),
-      Complaint.countDocuments({
-        $or: [
-          { slaState: 'breached' },
-          { slaDeadline: { $lt: new Date() }, status: { $nin: ['resolved', 'closed', 'rejected'] } },
-        ],
-      }),
-      User.find({ role: { $in: ['field_officer', 'field_worker'] } }).lean(),
+    const now = new Date();
+
+    // Run 1 aggregated Complaint $facet, 1 User query, and 1 unpopulated Complaint list in parallel
+    const [complaintStatsResult, fieldOfficers, rawRecentComplaints] = await Promise.all([
+      Complaint.aggregate([
+        {
+          $facet: {
+            byStatus: [
+              { $group: { _id: '$status', count: { $sum: 1 } } },
+            ],
+            slaBreached: [
+              {
+                $match: {
+                  $or: [
+                    { slaState: 'breached' },
+                    { slaDeadline: { $lt: now }, status: { $nin: ['resolved', 'closed', 'rejected'] } },
+                  ],
+                },
+              },
+              { $count: 'count' },
+            ],
+            byCategory: [
+              {
+                $group: {
+                  _id: '$category',
+                  count: { $sum: 1 },
+                  resolved: {
+                    $sum: {
+                      $cond: [{ $in: ['$status', ['resolved', 'closed']] }, 1, 0],
+                    },
+                  },
+                },
+              },
+            ],
+            officerWorkload: [
+              {
+                $match: {
+                  assignedOfficerId: { $ne: null },
+                  status: { $in: ['assigned', 'in_progress', 'resolution_submitted'] },
+                },
+              },
+              {
+                $group: {
+                  _id: '$assignedOfficerId',
+                  count: { $sum: 1 },
+                },
+              },
+            ],
+          },
+        },
+      ]),
+      User.find({ role: { $in: ['field_officer', 'field_worker'] } })
+        .select('name badgeNumber department departmentId')
+        .lean(),
+      Complaint.find()
+        .select('complaintNumber title description category location priority status slaDeadline createdAt wardId departmentId assignedOfficerId reportedBy')
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .lean(),
     ]);
 
-    // Officer workload aggregation
-    const officerIds = fieldOfficers.map((o) => o._id);
-    const activeTasksAgg = await Complaint.aggregate([
-      {
-        $match: {
-          assignedOfficerId: { $in: officerIds },
-          status: { $in: ['assigned', 'in_progress', 'resolution_submitted'] },
-        },
-      },
-      {
-        $group: {
-          _id: '$assignedOfficerId',
-          count: { $sum: 1 },
-        },
-      },
-    ]);
+    const recentDbComplaints = await enrichDocsWithRefs(rawRecentComplaints, {
+      preloadedUsers: fieldOfficers,
+    });
 
-    const activeMap = new Map(activeTasksAgg.map((a) => [a._id.toString(), a.count]));
+    const facet = complaintStatsResult[0] || {
+      byStatus: [],
+      slaBreached: [],
+      byCategory: [],
+      officerWorkload: [],
+    };
+
+    const statusMap = new Map<string, number>();
+    let totalCount = 0;
+    for (const row of facet.byStatus as Array<{ _id: string; count: number }>) {
+      statusMap.set(row._id, row.count);
+      totalCount += row.count;
+    }
+
+    const newCount =
+      (statusMap.get('submitted') || 0) +
+      (statusMap.get('acknowledged') || 0) +
+      (statusMap.get('routed') || 0);
+    const pendingValCount = newCount + (statusMap.get('pending') || 0);
+    const verifiedCount = statusMap.get('verified') || 0;
+    const assignedCount = statusMap.get('assigned') || 0;
+    const inProgressCount = statusMap.get('in_progress') || 0;
+    const resSubmittedCount =
+      (statusMap.get('resolution_submitted') || 0) +
+      (statusMap.get('verification_pending') || 0);
+    const resolvedCount =
+      (statusMap.get('resolved') || 0) +
+      (statusMap.get('closed') || 0);
+    const rejectedCount = statusMap.get('rejected') || 0;
+    const escalatedCount = statusMap.get('escalated') || 0;
+    const slaBreachedCount = facet.slaBreached?.[0]?.count || 0;
+
+    const activeMap = new Map<string, number>(
+      (facet.officerWorkload as Array<{ _id: any; count: number }>)
+        .filter((a) => a._id)
+        .map((a) => [a._id.toString(), a.count])
+    );
     const workers = fieldOfficers.map((o) => {
       const tasks = activeMap.get(o._id.toString()) || 0;
       return {
@@ -1115,36 +1177,11 @@ export async function getMunicipalityDashboard(req: Request, res: Response) {
       workers,
     };
 
-    // Category distribution from MongoDB
-    const categoryAgg = await Complaint.aggregate([
-      {
-        $group: {
-          _id: '$category',
-          count: { $sum: 1 },
-          resolved: {
-            $sum: {
-              $cond: [{ $in: ['$status', ['resolved', 'closed']] }, 1, 0],
-            },
-          },
-        },
-      },
-    ]);
-
-    const categoryDistribution = categoryAgg.map((c) => ({
+    const categoryDistribution = (facet.byCategory as Array<{ _id: string; count: number; resolved: number }>).map((c) => ({
       category: mapComplaintCategory(c._id),
       count: c.count,
       resolved: c.resolved,
     }));
-
-    // Recent challenges from DB sorted strictly newest first
-    const recentDbComplaints = await Complaint.find()
-      .populate('wardId', 'wardNumber name')
-      .populate('departmentId', 'name')
-      .populate('assignedOfficerId', 'name badgeNumber')
-      .populate('reportedBy', 'name phone email')
-      .sort({ createdAt: -1 })
-      .limit(30)
-      .lean();
 
     const recentChallenges = recentDbComplaints.map((c: any) => {
       const wardNum = c.wardId?.wardNumber || 12;
@@ -1234,16 +1271,15 @@ export async function getMunicipalityChallenges(req: Request, res: Response) {
   try {
     const { tab, category, ward, priority, status, search, department } = req.query;
 
-    // Fetch live complaints from MongoDB
+    // Fetch live complaints from MongoDB without slow 4-way Mongoose .populate()
     let dbComplaints: any[] = [];
     try {
-      dbComplaints = await Complaint.find()
-        .populate('wardId', 'wardNumber name zone')
-        .populate('departmentId', 'name code slug')
-        .populate('assignedOfficerId', 'name email phone badgeNumber designation')
-        .populate('reportedBy', 'name email phone')
+      const rawComplaints = await Complaint.find()
+        .select('-photoAssets -mediaAssets -priorityExplanation -__v')
         .sort({ createdAt: -1 })
+        .limit(200)
         .lean();
+      dbComplaints = await enrichDocsWithRefs(rawComplaints);
     } catch (dbErr) {
       console.warn('Could not fetch mongo complaints for municipality view:', dbErr);
     }
@@ -1311,12 +1347,14 @@ export async function getMunicipalityChallenges(req: Request, res: Response) {
       };
     });
 
-    // Merge: Put live MongoDB citizen complaints FIRST, followed by in-memory challenges (avoid duplicate IDs)
+    // Merge: Put live MongoDB citizen complaints FIRST, and only include demo store when ENABLE_DEMO_DATA is true
     const existingIds = new Set(mappedDbChallenges.map((c) => c.challengeId));
-    let filtered = [
-      ...mappedDbChallenges,
-      ...municipalChallengesStore.filter((c) => !existingIds.has(c.challengeId) && !existingIds.has(c.complaintNumber)),
-    ];
+    const demoChallenges = env.ENABLE_DEMO_DATA
+      ? municipalChallengesStore
+          .filter((c) => !existingIds.has(c.challengeId) && !existingIds.has(c.complaintNumber))
+          .map((c) => ({ ...c, isDemoData: true }))
+      : [];
+    let filtered = [...mappedDbChallenges, ...demoChallenges];
 
     // Filter by tab
     if (tab && tab !== 'All') {
@@ -1531,7 +1569,9 @@ export async function getMunicipalityChallengeById(req: Request, res: Response) 
       });
     }
 
-    const challenge = municipalChallengesStore.find((c) => c.id === id || c.challengeId === id);
+    const challenge = env.ENABLE_DEMO_DATA
+      ? municipalChallengesStore.find((c) => c.id === id || c.challengeId === id)
+      : undefined;
 
     if (!challenge) {
       return res.status(404).json({
@@ -1557,6 +1597,48 @@ export async function getMunicipalityChallengeById(req: Request, res: Response) 
   }
 }
 
+// Dedicated Municipal Resolution Review (Approve / Reject for Rework / Request More Info)
+export async function reviewMunicipalityResolution(req: Request, res: Response) {
+  try {
+    const id = String(req.params.id || '');
+    const { decision, remarks, reason } = req.body;
+    const rawDecision = String(decision || '').toLowerCase();
+
+    let normalizedDecision: 'approve' | 'reject' | 'request_more_info' = 'approve';
+    if (rawDecision.includes('reject') || rawDecision.includes('rework')) {
+      normalizedDecision = 'reject';
+    } else if (rawDecision.includes('info')) {
+      normalizedDecision = 'request_more_info';
+    }
+
+    const updated = await municipalReviewCompletion({
+      complaintId: id,
+      actor: req.user!,
+      decision: normalizedDecision,
+      remarks: String(remarks || reason || ''),
+      req,
+    });
+
+    return res.json({
+      success: true,
+      message:
+        normalizedDecision === 'approve'
+          ? `Complaint ${updated.complaintNumber} verified and resolved.`
+          : `Complaint ${updated.complaintNumber} returned for rework.`,
+      data: { complaint: updated },
+    });
+  } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+}
+
 // Perform formal Municipal Validation
 export async function validateMunicipalityChallenge(req: Request, res: Response) {
   try {
@@ -1566,7 +1648,7 @@ export async function validateMunicipalityChallenge(req: Request, res: Response)
     if (!decision) {
       return res.status(400).json({
         success: false,
-        message: 'Validation decision is mandatory (Verified, Needs More Information, Rejected, Duplicate, Outside Jurisdiction)',
+        message: 'Validation decision is mandatory (Validated, Department Assigned, Approve Resolution, Reject Resolution, Request More Information, Rejected)',
       });
     }
 
@@ -1579,111 +1661,173 @@ export async function validateMunicipalityChallenge(req: Request, res: Response)
     if (!effectiveRemarks) {
       return res.status(400).json({
         success: false,
-        message: 'Formal municipal remarks are mandatory for administrative accountability.',
+        message: 'Formal municipal remarks (at least 5 characters) are mandatory for administrative accountability.',
       });
     }
 
-    // 1. Check MongoDB Complaint First
     const targetId = String(id || '');
     let complaint: any = null;
     if (mongoose.Types.ObjectId.isValid(targetId)) {
       complaint = await Complaint.findById(targetId);
     }
     if (!complaint) {
-      complaint = await Complaint.findOne({ complaintNumber: targetId });
+      complaint = await Complaint.findOne({ complaintNumber: targetId.toUpperCase() });
     }
 
     if (complaint) {
-      const oldStatus = complaint.status;
-      let newStatus = complaint.status;
-      const decisionNorm = (decision || '').toLowerCase();
-      if (decisionNorm.includes('resolve') || decision === 'Verified' || decision === 'Resolved' || decision === 'Verified & Resolved') {
-        newStatus = 'resolved';
-        complaint.resolvedAt = new Date();
-      } else if (decisionNorm.includes('reject')) {
-        newStatus = 'rejected';
-      } else if (decision === 'In Progress') {
-        newStatus = 'in_progress';
-      } else if (decision === 'Assigned') {
-        newStatus = 'assigned';
-      } else if (decision === 'Validated' || decision === 'Department Assigned') {
-        newStatus = 'validated';
+      const decisionNorm = String(decision).toLowerCase();
+
+      // Resolution approval / rejection / rework
+      if (
+        decisionNorm.includes('approve') ||
+        decisionNorm.includes('resolve') ||
+        decision === 'Verified' ||
+        decision === 'Resolved' ||
+        decision === 'Verified & Resolved'
+      ) {
+        const updated = await municipalReviewCompletion({
+          complaintId: complaint._id.toString(),
+          actor: req.user!,
+          decision: 'approve',
+          remarks: effectiveRemarks,
+          req,
+        });
+        return res.json({
+          success: true,
+          message: `Complaint ${updated.complaintNumber} verified and resolved.`,
+          data: {
+            id: updated._id.toString(),
+            complaintNumber: updated.complaintNumber,
+            status: updated.status,
+            validationStatus: decision,
+            remarks: effectiveRemarks,
+          },
+        });
       }
-      complaint.status = newStatus;
-      if (department) {
-        const normalizedDept = normalizeDepartmentEnum(department);
-        if (normalizedDept) {
-          complaint.department = normalizedDept;
+
+      if (decisionNorm.includes('rework') || decisionNorm === 'reject resolution') {
+        const updated = await municipalReviewCompletion({
+          complaintId: complaint._id.toString(),
+          actor: req.user!,
+          decision: 'reject',
+          remarks: effectiveRemarks,
+          req,
+        });
+        return res.json({
+          success: true,
+          message: `Complaint ${updated.complaintNumber} rejected and reopened for worker rework.`,
+          data: {
+            id: updated._id.toString(),
+            complaintNumber: updated.complaintNumber,
+            status: updated.status,
+            validationStatus: decision,
+            remarks: effectiveRemarks,
+          },
+        });
+      }
+
+      if (decisionNorm.includes('more info') && ['resolution_submitted', 'verification_pending'].includes(complaint.status)) {
+        const updated = await municipalReviewCompletion({
+          complaintId: complaint._id.toString(),
+          actor: req.user!,
+          decision: 'request_more_info',
+          remarks: effectiveRemarks,
+          req,
+        });
+        return res.json({
+          success: true,
+          message: `More information requested on ${updated.complaintNumber}.`,
+          data: {
+            id: updated._id.toString(),
+            complaintNumber: updated.complaintNumber,
+            status: updated.status,
+            validationStatus: decision,
+            remarks: effectiveRemarks,
+          },
+        });
+      }
+
+      // Department Routing / Validation
+      if (decision === 'Validated' || decision === 'Department Assigned') {
+        let updated = complaint;
+        if (department) {
+          const routed = await routeComplaintToDepartment({
+            complaintId: complaint._id.toString(),
+            departmentIdentifier: String(department),
+            actor: req.user!,
+            note: effectiveRemarks,
+            targetStatus: 'validated',
+            req,
+          });
+          updated = routed.complaint;
+        } else {
+          const transitioned = await transitionComplaintStatus({
+            complaintId: complaint._id,
+            toStatus: 'validated',
+            actor: req.user!,
+            milestone: 'Municipal Review',
+            note: `Municipal Admin decision: ${decision}. Remarks: ${effectiveRemarks}`,
+          });
+          updated = transitioned.complaint;
         }
+
+        return res.json({
+          success: true,
+          message: `Complaint ${updated.complaintNumber} successfully updated with decision: ${decision}`,
+          data: {
+            id: updated._id.toString(),
+            complaintNumber: updated.complaintNumber,
+            status: updated.status,
+            department: updated.department,
+            departmentId: updated.departmentId,
+            validationStatus: decision,
+            remarks: effectiveRemarks,
+          },
+        });
       }
-      await complaint.save();
 
-      await ComplaintStatusHistory.create({
-        complaintId: complaint._id,
-        fromStatus: oldStatus,
-        toStatus: newStatus,
-        changedBy: req.user?._id,
-        note: `Municipal Admin decision: ${decision}. Remarks: ${effectiveRemarks}`,
-      });
+      // Initial complaint rejection (only valid before resolution submission)
+      if (decisionNorm.includes('reject')) {
+        const { complaint: updated } = await transitionComplaintStatus({
+          complaintId: complaint._id,
+          toStatus: 'rejected',
+          actor: req.user!,
+          milestone: 'Rejected',
+          note: `Municipal Admin rejected complaint: ${effectiveRemarks}`,
+        });
 
-      if (complaint.reportedBy) {
         await createNotification({
-          userId: complaint.reportedBy,
-          type: newStatus === 'resolved' ? 'complaint_resolved' : 'complaint_verified',
-          title: `Grievance Status: ${newStatus.replace('_', ' ').toUpperCase()}`,
-          message: `Your grievance ${complaint.complaintNumber} has been verified by Municipal Administration. Status: ${newStatus.toUpperCase()}. Remarks: ${remarks.trim()}`,
-          complaintId: complaint._id,
-          complaintNumber: complaint.complaintNumber,
+          userId: updated.reportedBy,
+          type: 'complaint_rejected',
+          title: `Grievance Rejected: ${updated.complaintNumber}`,
+          message: `Your grievance ${updated.complaintNumber} was rejected: ${effectiveRemarks}`,
+          complaintId: updated._id,
+          complaintNumber: updated.complaintNumber,
+          actionUrl: `/issues/${updated._id}`,
         });
 
-        emitToUser(complaint.reportedBy, 'complaint:status_changed', {
-          complaintId: complaint._id,
-          complaintNumber: complaint.complaintNumber,
-          status: newStatus,
-          decision,
-          remarks,
-        });
-      }
-
-      if (complaint.assignedOfficerId) {
-        await createNotification({
-          userId: complaint.assignedOfficerId,
-          type: newStatus === 'resolved' ? 'complaint_resolved' : 'complaint_verified',
-          title: `Task Verified: ${complaint.complaintNumber}`,
-          message: `Municipal Admin verified task ${complaint.complaintNumber} with decision: ${decision}. Status: ${newStatus.toUpperCase()}`,
-          complaintId: complaint._id,
-          complaintNumber: complaint.complaintNumber,
-        });
-
-        emitToUser(complaint.assignedOfficerId, 'complaint:status_changed', {
-          complaintId: complaint._id,
-          complaintNumber: complaint.complaintNumber,
-          status: newStatus,
-          decision,
-          remarks,
+        return res.json({
+          success: true,
+          message: `Complaint ${updated.complaintNumber} rejected.`,
+          data: {
+            id: updated._id.toString(),
+            complaintNumber: updated.complaintNumber,
+            status: updated.status,
+            validationStatus: decision,
+            remarks: effectiveRemarks,
+          },
         });
       }
 
-      emitToRole('municipal_admin', 'complaint:status_changed', {
-        complaintId: complaint._id,
-        complaintNumber: complaint.complaintNumber,
-        status: newStatus,
-      });
-
-      return res.json({
-        success: true,
-        message: `Complaint ${complaint.complaintNumber} successfully updated with decision: ${decision}`,
-        data: {
-          id: complaint._id.toString(),
-          complaintNumber: complaint.complaintNumber,
-          status: newStatus,
-          validationStatus: decision,
-          remarks,
-        },
+      return res.status(400).json({
+        success: false,
+        message: `Unsupported validation decision '${decision}' for complaint status '${complaint.status}'.`,
       });
     }
 
-    const challenge = municipalChallengesStore.find((c) => c.id === id || c.challengeId === id);
+    const challenge = env.ENABLE_DEMO_DATA
+      ? municipalChallengesStore.find((c) => c.id === id || c.challengeId === id)
+      : undefined;
     if (!challenge) {
       return res.status(404).json({
         success: false,
@@ -1699,20 +1843,19 @@ export async function validateMunicipalityChallenge(req: Request, res: Response)
       });
     }
 
-    const reviewerName = (req as any).user?.name || 'Chief Officer Shri Jayeshbhai Trivedi';
+    const reviewerName = (req as any).user?.name || 'Chief Officer';
     const validationRecord = {
       reviewer: reviewerName,
       validatedAt: new Date().toISOString(),
       decision,
       department: department || challenge.department || 'Water & Sanitation',
-      remarks: remarks.trim(),
+      remarks: effectiveRemarks,
     };
 
     challenge.municipalValidation = validationRecord;
     challenge.validationStatus = decision;
     if (department) challenge.department = department;
 
-    // Update project status if verified
     if (decision === 'Verified' && challenge.projectStatus === 'Unassigned') {
       challenge.projectStatus = 'Assigned';
     }
@@ -1723,6 +1866,13 @@ export async function validateMunicipalityChallenge(req: Request, res: Response)
       data: challenge,
     });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+        message: error.message,
+      });
+    }
     return res.status(500).json({
       success: false,
       message: 'Failed to record municipal validation',
@@ -1737,7 +1887,9 @@ export async function forwardOutsideJurisdictionChallenge(req: Request, res: Res
     const { id } = req.params;
     const { targetAuthority, escalationNotes } = req.body;
 
-    const challenge = municipalChallengesStore.find((c) => c.id === id || c.challengeId === id);
+    const challenge = env.ENABLE_DEMO_DATA
+      ? municipalChallengesStore.find((c) => c.id === id || c.challengeId === id)
+      : undefined;
     if (!challenge) {
       return res.status(404).json({
         success: false,
@@ -1767,210 +1919,45 @@ export async function forwardOutsideJurisdictionChallenge(req: Request, res: Res
   }
 }
 
-// Allocate Challenge to Field Worker
+// Allocate Challenge to Field Worker (Uses unified assignmentService)
 export async function allocateChallengeToFieldWorker(req: Request, res: Response) {
   try {
-    const { id } = req.params;
-    const { workerId, workerName, department, instructions } = req.body;
+    const id = String(req.params.id || '');
+    const { workerId, officerId, department, instructions, notes } = req.body;
+    const targetWorkerId = String(workerId || officerId || '').trim();
 
-    const challengeId = String(id || '');
-
-    // 1. Check MongoDB Complaint
-    let complaint: any = null;
-    if (mongoose.Types.ObjectId.isValid(challengeId)) {
-      complaint = await Complaint.findById(challengeId);
-    }
-    if (!complaint) {
-      complaint = await Complaint.findOne({ complaintNumber: challengeId });
-    }
-
-    // Look up field officer User
-    let officerUser: any = null;
-    const wId = String(workerId || '').trim();
-    if (wId && mongoose.Types.ObjectId.isValid(wId)) {
-      officerUser = await User.findById(wId);
-    }
-    if (!officerUser && wId) {
-      officerUser = await User.findOne({
-        $or: [
-          { email: wId },
-          { badgeNumber: wId },
-          { name: workerName || wId },
-        ],
-      });
-    }
-    if (!officerUser && workerName) {
-      officerUser = await User.findOne({ name: workerName });
-    }
-    if (!officerUser) {
-      return res.status(400).json({
-        success: false,
-        message: 'Designated field worker was not found in the roster. Please select a valid field worker.',
-      });
-    }
-
-    const assignedOfficerName = officerUser.name;
-    const assignedOfficerBadge = officerUser.badgeNumber || 'FW';
-    const assignedOfficerId = officerUser._id;
-
-    if (complaint) {
-      const oldStatus = complaint.status;
-      complaint.status = 'assigned';
-      if (assignedOfficerId) {
-        complaint.assignedOfficerId = assignedOfficerId;
-      }
-      if (department) {
-        const normalizedDept = normalizeDepartmentEnum(department);
-        if (normalizedDept) {
-          complaint.department = normalizedDept;
-        }
-      }
-      await complaint.save();
-
-      if (assignedOfficerId) {
-        await ComplaintAssignment.updateMany(
-          { complaintId: complaint._id, isCurrent: true },
-          { $set: { isCurrent: false } }
-        );
-        await ComplaintAssignment.create({
-          complaintId: complaint._id,
-          departmentId: complaint.departmentId || officerUser?.departmentId,
-          officerId: assignedOfficerId,
-          assignedBy: req.user?._id,
-          assignmentReason: instructions || 'Allocated via Municipal Admin Portal',
-          isCurrent: true,
-        });
-      }
-
-      await ComplaintStatusHistory.create({
-        complaintId: complaint._id,
-        fromStatus: oldStatus,
-        toStatus: 'assigned',
-        changedBy: req.user?._id,
-        note: `Allocated to Field Worker ${assignedOfficerName} (${assignedOfficerBadge}) by Municipal Admin. Directives: ${instructions || 'Immediate on-site remediation requested.'}`,
-      });
-
-      if (assignedOfficerId) {
-        await createNotification({
-          userId: assignedOfficerId,
-          type: 'complaint_assigned',
-          title: `Task Allocated: ${complaint.complaintNumber}`,
-          message: `Municipal Admin allocated task ${complaint.complaintNumber} (${complaint.title}) to you.`,
-          complaintId: complaint._id,
-          complaintNumber: complaint.complaintNumber,
-        });
-
-        emitToUser(assignedOfficerId, 'complaint:assigned', {
-          complaintId: complaint._id,
-          complaintNumber: complaint.complaintNumber,
-          title: complaint.title,
-          category: complaint.category,
-          priority: complaint.priority,
-          location: complaint.location,
-          assignedBy: (req.user as any)?.name || 'Municipal Admin',
-        });
-
-        emitToUser(assignedOfficerId, 'notification:new', {
-          title: `New Assignment: ${complaint.complaintNumber}`,
-          message: `New complaint assigned to you: ${complaint.title}`,
-        });
-      }
-
-      await createNotification({
-        userId: complaint.reportedBy,
-        type: 'complaint_assigned',
-        title: `Officer Assigned: ${complaint.complaintNumber}`,
-        message: `Your grievance has been allocated to Field Worker ${assignedOfficerName} (${assignedOfficerBadge}). Field inspection underway.`,
-        complaintId: complaint._id,
-        complaintNumber: complaint.complaintNumber,
-      });
-
-      emitToUser(complaint.reportedBy, 'complaint:status_changed', {
-        complaintId: complaint._id,
-        status: 'assigned',
-        officer: assignedOfficerName,
-      });
-
-      emitToRole('municipal_admin', 'complaint:status_changed', {
-        complaintId: complaint._id,
-        complaintNumber: complaint.complaintNumber,
-        status: 'assigned',
-      });
-    }
-
-    // 2. Also update in-memory municipalChallengesStore if present
-    const storeChallenge = municipalChallengesStore.find((c) => c.id === id || c.challengeId === id || c.complaintNumber === id);
-    if (storeChallenge) {
-      storeChallenge.projectStatus = 'Assigned';
-      storeChallenge.validationStatus = 'Verified';
-      storeChallenge.assignedOfficer = {
-        id: assignedOfficerId?.toString() || workerId || 'fo-pwd-101',
-        name: assignedOfficerName,
-        badgeNumber: assignedOfficerBadge,
-      };
-      storeChallenge.allocationNotes = instructions || 'Allocated by Municipal Admin';
-      storeChallenge.municipalValidation = {
-        reviewer: (req.user as any)?.name || 'Chief Officer Shri Jayeshbhai Trivedi',
-        validatedAt: new Date().toISOString(),
-        decision: 'Verified',
-        department: department || storeChallenge.department,
-        remarks: instructions || `Allocated to Field Worker ${assignedOfficerName} (${assignedOfficerBadge}) for prompt on-site action.`,
-      };
-    }
-
-    // 3. Register into Field Worker queue
-    registerAssignedChallengeToFieldWorker({
-      id: complaint ? complaint._id.toString() : id,
-      complaintNumber: complaint ? complaint.complaintNumber : (storeChallenge?.challengeId || id),
-      title: complaint ? complaint.title : (storeChallenge?.problem || 'Civic Problem'),
-      description: complaint ? complaint.description : (storeChallenge?.description || ''),
-      category: complaint ? mapComplaintCategory(complaint.category) : (storeChallenge?.category || 'Roads & Infrastructure'),
-      ward: storeChallenge?.ward || (complaint?.wardId?.name ? `Ward ${complaint.wardId.wardNumber}` : 'Ward 12'),
-      wardNumber: storeChallenge?.wardNumber || complaint?.wardId?.wardNumber || 12,
-      location: {
-        address: storeChallenge?.address || storeChallenge?.location || complaint?.location?.address || 'Anand Site Location',
-        latitude: storeChallenge?.coordinates?.[1] || complaint?.location?.coordinates?.[1] || 22.5601,
-        longitude: storeChallenge?.coordinates?.[0] || complaint?.location?.coordinates?.[0] || 72.9285,
-      },
-      priority: (complaint?.priority || storeChallenge?.priority || 'HIGH').toUpperCase(),
-      status: 'PENDING_VERIFICATION',
-      assignedDate: new Date().toISOString().split('T')[0],
-      dueDate: complaint?.slaDeadline ? new Date(complaint.slaDeadline).toISOString().split('T')[0] : '2026-09-28',
-      scheduledTime: '10:00 AM',
-      reportedDate: complaint?.createdAt ? new Date(complaint.createdAt).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
-      reportedBy: complaint?.reportedBy?.name || storeChallenge?.evidence?.reportedBy || 'Citizen',
-      citizenEvidence: complaint?.photos?.map((u: string, idx: number) => ({
-        type: 'photo',
-        url: u,
-        caption: `Citizen uploaded evidence #${idx + 1}`,
-        timestamp: new Date().toLocaleString(),
-      })) || (storeChallenge?.evidence?.images || []).map((u: string, idx: number) => ({
-        type: 'photo',
-        url: u,
-        caption: `Citizen uploaded evidence #${idx + 1}`,
-        timestamp: new Date().toLocaleString(),
-      })),
-      assignedOfficer: {
-        id: assignedOfficerId?.toString() || workerId || 'fo-pwd-101',
-        name: assignedOfficerName,
-        badgeNumber: assignedOfficerBadge,
-      },
+    const { complaint, worker, assignment } = await assignWorkerToComplaint({
+      complaintId: id,
+      workerId: targetWorkerId,
+      actor: req.user!,
+      instructions: instructions || notes,
+      departmentOverride: department,
+      req,
     });
 
     return res.json({
       success: true,
-      message: `Challenge successfully allocated to Field Worker ${assignedOfficerName} (${assignedOfficerBadge}).`,
+      message: `Challenge successfully allocated to Field Worker ${worker.name} (${worker.badgeNumber || 'FW'}).`,
       data: {
-        id,
+        id: complaint._id.toString(),
+        complaintNumber: complaint.complaintNumber,
         assignedOfficer: {
-          id: assignedOfficerId?.toString() || workerId,
-          name: assignedOfficerName,
-          badgeNumber: assignedOfficerBadge,
+          id: worker._id.toString(),
+          name: worker.name,
+          badgeNumber: worker.badgeNumber || 'FW',
         },
-        status: 'Assigned',
+        assignment,
+        status: complaint.status,
       },
     });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+        message: error.message,
+      });
+    }
     return res.status(500).json({
       success: false,
       message: 'Failed to allocate challenge to field worker',
@@ -1982,27 +1969,27 @@ export async function allocateChallengeToFieldWorker(req: Request, res: Response
 // Get live Field Workers with active task counts for assignment dropdown
 export async function getMunicipalityFieldWorkers(req: Request, res: Response) {
   try {
-    const officers = await User.find({
-      role: { $in: ['field_officer', 'field_worker'] },
-    })
-      .select('name email phone badgeNumber designation departmentId status')
-      .populate('departmentId', 'name code')
-      .lean();
-
-    const officerIds = officers.map((o) => o._id);
-    const activeTasks = await Complaint.aggregate([
-      {
-        $match: {
-          assignedOfficerId: { $in: officerIds },
-          status: { $in: ['assigned', 'in_progress', 'resolution_submitted'] },
+    const [officers, activeTasks] = await Promise.all([
+      User.find({
+        role: { $in: ['field_officer', 'field_worker'] },
+      })
+        .select('name email phone badgeNumber designation departmentId status')
+        .populate('departmentId', 'name code')
+        .lean(),
+      Complaint.aggregate([
+        {
+          $match: {
+            assignedOfficerId: { $ne: null },
+            status: { $in: ['assigned', 'in_progress', 'resolution_submitted'] },
+          },
         },
-      },
-      {
-        $group: {
-          _id: '$assignedOfficerId',
-          count: { $sum: 1 },
+        {
+          $group: {
+            _id: '$assignedOfficerId',
+            count: { $sum: 1 },
+          },
         },
-      },
+      ]),
     ]);
 
     const countMap = new Map(activeTasks.map((t) => [t._id.toString(), t.count]));
@@ -2041,27 +2028,122 @@ export async function getMunicipalityFieldWorkers(req: Request, res: Response) {
 // ==========================================
 export async function getMunicipalityMapData(req: Request, res: Response) {
   try {
-    // Construct Ward summary table
-    const wardSummary = ANAND_WARDS.map((w) => {
-      const wardChallenges = municipalChallengesStore.filter((c) => c.wardNumber === w.wardNumber);
+    const [dbWards, dbComplaints] = await Promise.all([
+      Ward.find({ isActive: true }).sort({ wardNumber: 1 }).lean(),
+      Complaint.find()
+        .select('complaintNumber title category department location priority status createdAt wardId')
+        .sort({ createdAt: -1 })
+        .limit(500)
+        .lean(),
+    ]);
+
+    const wardById = new Map<string, any>();
+    for (const w of dbWards) {
+      wardById.set(w._id.toString(), w);
+    }
+
+    // Build ward baseline list from real DB wards (falling back to Anand ward geometry metadata only)
+    const baseWards =
+      dbWards.length > 0
+        ? dbWards.map((w: any) => ({
+            wardNumber: w.wardNumber,
+            name: w.name,
+            zone: w.zone || 'Urban Zone',
+            population: w.population || 0,
+            center: w.centerPoint?.coordinates || ANAND_JURISDICTION.center,
+          }))
+        : ANAND_WARDS;
+
+    const dbMappedMarkers = dbComplaints.map((c: any) => {
+      const wardDoc = c.wardId ? wardById.get(c.wardId.toString()) : null;
+      const wardNum = wardDoc?.wardNumber || 0;
+      const wardLabel = wardDoc?.name ? `Ward ${wardNum} (${wardDoc.name})` : wardNum ? `Ward ${wardNum}` : 'Unassigned Ward';
+      const coords = Array.isArray(c.location?.coordinates) && c.location.coordinates.length === 2
+        ? c.location.coordinates
+        : ANAND_JURISDICTION.center;
+
+      return {
+        type: 'Feature',
+        geometry: {
+          type: 'Point',
+          coordinates: coords,
+        },
+        properties: {
+          id: c._id.toString(),
+          challengeId: c.complaintNumber,
+          title: c.title,
+          category: mapComplaintCategory(c.category),
+          ward: wardLabel,
+          wardNumber: wardNum,
+          priority: (c.priority || 'MEDIUM').toUpperCase(),
+          validationStatus: mapComplaintStatusToValidation(c.status),
+          projectStatus: mapComplaintStatusToProjectStatus(c.status),
+          reportedDate: c.createdAt ? new Date(c.createdAt).toISOString() : new Date().toISOString(),
+          isInsideJurisdiction: isCoordinateInAnandJurisdiction(coords[0], coords[1]),
+          department: mapDepartmentCodeToName(c.department),
+          isDbRecord: true,
+        },
+      };
+    });
+
+    const dbIds = new Set(dbMappedMarkers.map((m) => m.properties.challengeId));
+    const demoMarkers = env.ENABLE_DEMO_DATA
+      ? municipalChallengesStore
+          .filter((c) => !dbIds.has(c.challengeId) && !dbIds.has(c.complaintNumber))
+          .map((c) => ({
+            type: 'Feature',
+            geometry: {
+              type: 'Point',
+              coordinates: c.coordinates,
+            },
+            properties: {
+              id: c.id,
+              challengeId: c.challengeId,
+              title: c.problem,
+              category: c.category,
+              ward: c.ward,
+              wardNumber: c.wardNumber,
+              priority: c.priority,
+              validationStatus: c.validationStatus,
+              projectStatus: c.projectStatus,
+              reportedDate: c.submittedDate,
+              isInsideJurisdiction: c.isInsideJurisdiction,
+              department: c.department,
+              isDemoData: true,
+            },
+          }))
+      : [];
+
+    const mapMarkers = [...dbMappedMarkers, ...demoMarkers];
+
+    const wardSummary = baseWards.map((w) => {
+      const wardItems = mapMarkers.filter((m) => m.properties.wardNumber === w.wardNumber);
       return {
         ward: `Ward ${w.wardNumber}`,
         wardNumber: w.wardNumber,
         name: w.name,
         zone: w.zone,
-        totalIssues: wardChallenges.length + Math.floor(w.population / 1200),
-        pending: wardChallenges.filter((c) => c.validationStatus === 'Pending Validation').length + 2,
-        verified: wardChallenges.filter((c) => c.validationStatus === 'Verified').length + 5,
-        inProgress: wardChallenges.filter((c) => c.projectStatus === 'In Progress').length + 3,
-        resolved: wardChallenges.filter((c) => c.validationStatus === 'Resolved').length + 9,
-        highPriority: wardChallenges.filter((c) => c.priority === 'HIGH' || c.priority === 'CRITICAL').length + 2,
-        activeProjects: wardChallenges.filter((c) => c.linkedProjectId).length + 1,
+        totalIssues: wardItems.length,
+        pending: wardItems.filter((m) =>
+          ['New', 'Pending Validation'].includes(m.properties.validationStatus)
+        ).length,
+        verified: wardItems.filter((m) => m.properties.validationStatus === 'Verified').length,
+        inProgress: wardItems.filter((m) =>
+          ['In Progress', 'Assigned'].includes(m.properties.projectStatus)
+        ).length,
+        resolved: wardItems.filter((m) => m.properties.validationStatus === 'Resolved').length,
+        highPriority: wardItems.filter((m) =>
+          ['HIGH', 'CRITICAL'].includes(m.properties.priority)
+        ).length,
+        activeProjects: wardItems.filter((m) =>
+          ['Assigned', 'In Progress', 'Resolution Submitted'].includes(m.properties.projectStatus)
+        ).length,
       };
     });
 
-    // Construct GeoJSON Polygon features for the 14 Anand wards
+    // Construct GeoJSON Polygon features for ward overlays
     const delta = 0.008;
-    const wardPolygons = ANAND_WARDS.map((w) => ({
+    const wardPolygons = baseWards.map((w) => ({
       type: 'Feature',
       geometry: {
         type: 'Polygon',
@@ -2080,29 +2162,6 @@ export async function getMunicipalityMapData(req: Request, res: Response) {
         name: w.name,
         zone: w.zone,
         population: w.population,
-      },
-    }));
-
-    // Construct point features with real coordinates
-    const mapMarkers = municipalChallengesStore.map((c) => ({
-      type: 'Feature',
-      geometry: {
-        type: 'Point',
-        coordinates: c.coordinates, // [lng, lat]
-      },
-      properties: {
-        id: c.id,
-        challengeId: c.challengeId,
-        title: c.problem,
-        category: c.category,
-        ward: c.ward,
-        wardNumber: c.wardNumber,
-        priority: c.priority,
-        validationStatus: c.validationStatus,
-        projectStatus: c.projectStatus,
-        reportedDate: c.submittedDate,
-        isInsideJurisdiction: c.isInsideJurisdiction,
-        department: c.department,
       },
     }));
 
@@ -2130,6 +2189,16 @@ export async function getMunicipalityMapData(req: Request, res: Response) {
 // ==========================================
 export async function getMunicipalityUniversities(req: Request, res: Response) {
   try {
+    if (!env.ENABLE_DEMO_DATA) {
+      return res.json({
+        success: true,
+        data: {
+          universities: [],
+          proposals: [],
+        },
+      });
+    }
+
     return res.json({
       success: true,
       data: {
@@ -2190,6 +2259,16 @@ export async function reviewUniversityProposal(req: Request, res: Response) {
 // ==========================================
 export async function getMunicipalityIndustry(req: Request, res: Response) {
   try {
+    if (!env.ENABLE_DEMO_DATA) {
+      return res.json({
+        success: true,
+        data: {
+          industryPartners: [],
+          csrProjects: [],
+        },
+      });
+    }
+
     // CSR supported projects calculated from our dataset
     const csrProjects = [
       {
@@ -2263,6 +2342,17 @@ export async function getMunicipalityIndustry(req: Request, res: Response) {
 // ==========================================
 export async function getMunicipalityProjects(req: Request, res: Response) {
   try {
+    if (!env.ENABLE_DEMO_DATA) {
+      return res.json({
+        success: true,
+        data: {
+          projects: [],
+          delayedProjects: [],
+          implementationStatus: [],
+        },
+      });
+    }
+
     const { status, ward } = req.query;
 
     let filtered = [...municipalProjectsStore];
@@ -2363,54 +2453,264 @@ export async function addMunicipalMilestoneFeedback(req: Request, res: Response)
 // ==========================================
 export async function getMunicipalityAnalytics(req: Request, res: Response) {
   try {
+    if (env.ENABLE_DEMO_DATA) {
+      return res.json({
+        success: true,
+        data: {
+          topMetrics: {
+            issuesResolved: 97,
+            areasImproved: '14 Wards (28 Localities)',
+            citizensBenefited: '1,42,500 Verified Residents',
+            projectOutcomes: '18 Deployed Civic Innovations',
+          },
+          challengeAnalytics: {
+            totalChallenges: 245,
+            verifiedChallenges: 184,
+            projectsCreated: 26,
+            issuesResolved: 97,
+            resolutionRate: '78.4%',
+            averageResolutionTime: '4.2 Days',
+          },
+          wardWiseAnalytics: ANAND_WARDS.map((w, idx) => ({
+            ward: `Ward ${w.wardNumber}`,
+            total: 15 + (idx * 2) % 18,
+            resolved: 10 + (idx * 2) % 12,
+            pending: 3 + (idx % 4),
+            resolutionRate: `${Math.round((8 + (idx % 3)) * 9.5)}%`,
+          })),
+          categoryDistribution: [
+            { category: 'Water & Sanitation', count: 68, percentage: 28 },
+            { category: 'Roads & Infrastructure', count: 54, percentage: 22 },
+            { category: 'Solid Waste Management', count: 46, percentage: 19 },
+            { category: 'Street Lighting', count: 32, percentage: 13 },
+            { category: 'Drainage & Stormwater', count: 25, percentage: 10 },
+            { category: 'Environment & Parks', count: 12, percentage: 5 },
+            { category: 'Public Health', count: 8, percentage: 3 },
+          ],
+          priorityDistribution: [
+            { priority: 'Critical', count: 28, percentage: 11 },
+            { priority: 'High', count: 96, percentage: 39 },
+            { priority: 'Medium', count: 88, percentage: 36 },
+            { priority: 'Low', count: 33, percentage: 14 },
+          ],
+          projectOutcomes: {
+            projectsCompleted: 97,
+            peopleBenefited: '1,42,500',
+            areasImproved: '28 High-density Urban Sectors',
+            infrastructureImproved: '46 km Road Network & 12 km Drainage Trunk',
+            servicesImproved: '24x7 Smart Streetlighting & APMC Automated Compacting',
+            environmentalOutcomes: '420 MT Landfill Bio-Waste Diverted to Composting',
+            costSavings: '₹34,50,000 saved through University In-house Innovation',
+            timeSavings: 'Average incident lifecycle shortened by 38%',
+          },
+          isDemoData: true,
+        },
+      });
+    }
+
+    const sevenDaysAgo = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000);
+    sevenDaysAgo.setHours(0, 0, 0, 0);
+
+    const [facetResult, dbWards] = await Promise.all([
+      Complaint.aggregate([
+        {
+          $facet: {
+            totals: [
+              {
+                $group: {
+                  _id: null,
+                  total: { $sum: 1 },
+                  verified: {
+                    $sum: {
+                      $cond: [
+                        { $in: ['$status', ['validated', 'routed', 'assigned', 'in_progress', 'resolution_submitted', 'verification_pending', 'resolved', 'closed']] },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                  active: {
+                    $sum: {
+                      $cond: [{ $in: ['$status', ['assigned', 'in_progress', 'resolution_submitted', 'verification_pending']] }, 1, 0],
+                    },
+                  },
+                  resolved: {
+                    $sum: { $cond: [{ $in: ['$status', ['resolved', 'closed']] }, 1, 0] },
+                  },
+                },
+              },
+            ],
+            resolutionTime: [
+              { $match: { resolvedAt: { $ne: null }, createdAt: { $ne: null } } },
+              {
+                $project: {
+                  durationHours: {
+                    $divide: [{ $subtract: ['$resolvedAt', '$createdAt'] }, 1000 * 60 * 60],
+                  },
+                },
+              },
+              { $group: { _id: null, avgHours: { $avg: '$durationHours' } } },
+            ],
+            byCategory: [
+              {
+                $group: {
+                  _id: '$category',
+                  count: { $sum: 1 },
+                  resolved: {
+                    $sum: { $cond: [{ $in: ['$status', ['resolved', 'closed']] }, 1, 0] },
+                  },
+                },
+              },
+              { $sort: { count: -1 } },
+            ],
+            byPriority: [{ $group: { _id: '$priority', count: { $sum: 1 } } }],
+            byWard: [
+              {
+                $group: {
+                  _id: '$wardId',
+                  total: { $sum: 1 },
+                  resolved: {
+                    $sum: { $cond: [{ $in: ['$status', ['resolved', 'closed']] }, 1, 0] },
+                  },
+                },
+              },
+            ],
+            dailySubmitted: [
+              { $match: { createdAt: { $gte: sevenDaysAgo } } },
+              {
+                $group: {
+                  _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+                  count: { $sum: 1 },
+                },
+              },
+            ],
+            dailyResolved: [
+              { $match: { resolvedAt: { $gte: sevenDaysAgo } } },
+              {
+                $group: {
+                  _id: { $dateToString: { format: '%Y-%m-%d', date: '$resolvedAt' } },
+                  count: { $sum: 1 },
+                },
+              },
+            ],
+          },
+        },
+      ]),
+      Ward.find({ isActive: true }).sort({ wardNumber: 1 }).lean(),
+    ]);
+
+    const facet = facetResult[0] || {};
+    const totals = facet.totals?.[0] || { total: 0, verified: 0, active: 0, resolved: 0 };
+    const avgHours = facet.resolutionTime?.[0]?.avgHours;
+    const avgTimeLabel =
+      typeof avgHours === 'number' && Number.isFinite(avgHours)
+        ? avgHours >= 24
+          ? `${(avgHours / 24).toFixed(1)} Days`
+          : `${avgHours.toFixed(1)} Hours`
+        : 'N/A';
+
+    const totalCount = totals.total || 0;
+    const resolutionPct = totalCount > 0 ? Math.round((totals.resolved / totalCount) * 1000) / 10 : 0;
+
+    const categoryDistribution = (facet.byCategory || []).map((row: any) => {
+      const label = mapComplaintCategory(row._id);
+      const count = row.count || 0;
+      const resolved = row.resolved || 0;
+      return {
+        category: label,
+        shortName: label.split(' ')[0],
+        count,
+        reported: count,
+        resolved,
+        percentage: totalCount > 0 ? Math.round((count / totalCount) * 100) : 0,
+        rate: count > 0 ? Math.round((resolved / count) * 1000) / 10 : 0,
+      };
+    });
+
+    const priorityCounts = new Map<string, number>();
+    for (const p of facet.byPriority || []) {
+      priorityCounts.set(String(p._id || 'medium').toLowerCase(), p.count || 0);
+    }
+    const priorityOrder: Array<{ key: string; label: string }> = [
+      { key: 'critical', label: 'Critical' },
+      { key: 'high', label: 'High' },
+      { key: 'medium', label: 'Medium' },
+      { key: 'low', label: 'Low' },
+    ];
+    const priorityDistribution = priorityOrder.map((p) => {
+      const count = priorityCounts.get(p.key) || 0;
+      return {
+        priority: p.label,
+        count,
+        percentage: totalCount > 0 ? Math.round((count / totalCount) * 100) : 0,
+      };
+    });
+
+    const wardStatsMap = new Map<string, { total: number; resolved: number }>();
+    for (const row of facet.byWard || []) {
+      if (row._id) {
+        wardStatsMap.set(String(row._id), { total: row.total || 0, resolved: row.resolved || 0 });
+      }
+    }
+    const wardWiseAnalytics = dbWards.map((w: any) => {
+      const stats = wardStatsMap.get(w._id.toString()) || { total: 0, resolved: 0 };
+      const pending = Math.max(0, stats.total - stats.resolved);
+      const rate = stats.total > 0 ? Math.round((stats.resolved / stats.total) * 100) : 0;
+      return {
+        ward: `Ward ${w.wardNumber}`,
+        shortWard: `W-${String(w.wardNumber).padStart(2, '0')}`,
+        total: stats.total,
+        resolved: stats.resolved,
+        pending,
+        resolutionRate: `${rate}%`,
+      };
+    });
+
+    const activeWardCount = wardWiseAnalytics.filter((w) => w.total > 0).length;
+
+    const subMap = new Map<string, number>((facet.dailySubmitted || []).map((d: any) => [d._id, d.count]));
+    const resMap = new Map<string, number>((facet.dailyResolved || []).map((d: any) => [d._id, d.count]));
+    const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const weeklyTrends = Array.from({ length: 7 }, (_, i) => {
+      const dt = new Date(sevenDaysAgo.getTime() + i * 24 * 60 * 60 * 1000);
+      const key = dt.toISOString().slice(0, 10);
+      return {
+        day: dayNames[dt.getDay()],
+        submitted: subMap.get(key) || 0,
+        resolved: resMap.get(key) || 0,
+      };
+    });
+
     return res.json({
       success: true,
       data: {
         topMetrics: {
-          issuesResolved: 97,
-          areasImproved: '14 Wards (28 Localities)',
-          citizensBenefited: '1,42,500 Verified Residents',
-          projectOutcomes: '18 Deployed Civic Innovations',
+          issuesResolved: totals.resolved,
+          areasImproved: `${activeWardCount} Active Wards`,
+          citizensBenefited: `${totalCount} Total Citizen Reports`,
+          projectOutcomes: `${totals.active} Active Field Tasks`,
         },
         challengeAnalytics: {
-          totalChallenges: 245,
-          verifiedChallenges: 184,
-          projectsCreated: 26,
-          issuesResolved: 97,
-          resolutionRate: '78.4%',
-          averageResolutionTime: '4.2 Days',
+          totalChallenges: totalCount,
+          verifiedChallenges: totals.verified,
+          projectsCreated: totals.active,
+          issuesResolved: totals.resolved,
+          resolutionRate: `${resolutionPct}%`,
+          averageResolutionTime: avgTimeLabel,
         },
-        wardWiseAnalytics: ANAND_WARDS.map((w, idx) => ({
-          ward: `Ward ${w.wardNumber}`,
-          total: 15 + (idx * 2) % 18,
-          resolved: 10 + (idx * 2) % 12,
-          pending: 3 + (idx % 4),
-          resolutionRate: `${Math.round((8 + (idx % 3)) * 9.5)}%`,
-        })),
-        categoryDistribution: [
-          { category: 'Water & Sanitation', count: 68, percentage: 28 },
-          { category: 'Roads & Infrastructure', count: 54, percentage: 22 },
-          { category: 'Solid Waste Management', count: 46, percentage: 19 },
-          { category: 'Street Lighting', count: 32, percentage: 13 },
-          { category: 'Drainage & Stormwater', count: 25, percentage: 10 },
-          { category: 'Environment & Parks', count: 12, percentage: 5 },
-          { category: 'Public Health', count: 8, percentage: 3 },
-        ],
-        priorityDistribution: [
-          { priority: 'Critical', count: 28, percentage: 11 },
-          { priority: 'High', count: 96, percentage: 39 },
-          { priority: 'Medium', count: 88, percentage: 36 },
-          { priority: 'Low', count: 33, percentage: 14 },
-        ],
+        wardWiseAnalytics,
+        categoryDistribution,
+        priorityDistribution,
+        weeklyTrends,
         projectOutcomes: {
-          projectsCompleted: 97,
-          peopleBenefited: '1,42,500',
-          areasImproved: '28 High-density Urban Sectors',
-          infrastructureImproved: '46 km Road Network & 12 km Drainage Trunk',
-          servicesImproved: '24x7 Smart Streetlighting & APMC Automated Compacting',
-          environmentalOutcomes: '420 MT Landfill Bio-Waste Diverted to Composting',
-          costSavings: '₹34,50,000 saved through University In-house Innovation',
-          timeSavings: 'Average incident lifecycle shortened by 38%',
+          projectsCompleted: totals.resolved,
+          peopleBenefited: `${totalCount}`,
+          areasImproved: `${activeWardCount} Wards`,
+          infrastructureImproved: `${totals.resolved} Resolved Municipal Issues`,
+          servicesImproved: `${totals.active} Active Field Deployments`,
+          environmentalOutcomes: `${categoryDistribution.find((c: any) => c.category.includes('Sanitation'))?.resolved || 0} Sanitation/Drainage Issues Resolved`,
+          costSavings: `Live Resolution Rate: ${resolutionPct}%`,
+          timeSavings: `Average resolution time: ${avgTimeLabel}`,
         },
       },
     });
@@ -2430,7 +2730,7 @@ export async function getMunicipalityReports(req: Request, res: Response) {
   try {
     return res.json({
       success: true,
-      data: municipalReportsStore,
+      data: env.ENABLE_DEMO_DATA ? municipalReportsStore : [],
     });
   } catch (error: any) {
     return res.status(500).json({
@@ -2499,6 +2799,32 @@ export async function updateMunicipalityProfile(req: Request, res: Response) {
 // ==========================================
 export async function getMunicipalityNotifications(req: Request, res: Response) {
   try {
+    if (!env.ENABLE_DEMO_DATA) {
+      const userId = (req as any).user?._id;
+      const filter = userId
+        ? { $or: [{ userId }, { recipientUserId: userId }] }
+        : {};
+      const liveNotifications = await Notification.find(filter)
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .lean();
+
+      const mapped = liveNotifications.map((n: any) => ({
+        id: n._id.toString(),
+        title: n.title,
+        description: n.message,
+        type: n.type,
+        timestamp: n.createdAt ? new Date(n.createdAt).toISOString() : new Date().toISOString(),
+        unread: !(n.isRead || n.read),
+        route: n.actionUrl || '/municipality-admin/challenges',
+      }));
+
+      return res.json({
+        success: true,
+        data: mapped,
+      });
+    }
+
     const notifications = [
       {
         id: 'NOTIF-01',

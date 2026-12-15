@@ -17,9 +17,11 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 import { buildCSRReportPdfDocument, CSRReportPdfData } from '../../utils/csrReportPdfGenerator';
 
 export default function CSRReportsPage() {
+  const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [reports, setReports] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState('CSR Reports');
@@ -171,7 +173,7 @@ export default function CSRReportsPage() {
       doc.save(`${report.id}_${report.projectId}_CSR_Report.pdf`);
     } catch (err) {
       console.error('Error generating PDF:', err);
-      alert('Failed to generate PDF. Please check console logs.');
+      toast.error('Failed to generate PDF. Please verify report data.');
     }
   };
 

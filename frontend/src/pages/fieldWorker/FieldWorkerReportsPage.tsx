@@ -17,10 +17,12 @@ import {
   Compass,
 } from 'lucide-react';
 import { apiClient } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 import { generateFieldReportPdf, FieldReportPdfData } from '../../utils/fieldReportPdfGenerator';
 
 export default function FieldWorkerReportsPage() {
   const { t } = useTranslation();
+  const toast = useToast();
 
   const [activeTab, setActiveTab] = useState<'all' | 'field' | 'verification' | 'completion'>('all');
   const [reports, setReports] = useState<any[]>([]);
@@ -86,7 +88,7 @@ export default function FieldWorkerReportsPage() {
         reportId: fullReport.reportId || 'FVR-2026-001',
         reportType: fullReport.reportType || 'Field Verification Report',
         visitId: fullReport.visitId || 'VST-2026-042',
-        workerName: fullReport.workerName || 'Er. Rajesh Patel',
+        workerName: fullReport.workerName || 'Field Worker',
         workerId: 'GOV-FO-PWD-101',
         workerRole: 'Government Field Worker',
         department: fullReport.department || 'Public Works & Stormwater Drainage',
@@ -145,7 +147,7 @@ export default function FieldWorkerReportsPage() {
       const doc = generateFieldReportPdf(pdfData);
       doc.save(`Official_Field_Report_${pdfData.reportId}.pdf`);
     } catch (err: any) {
-      alert('Failed to generate PDF: ' + err.message);
+      toast.error('Failed to generate PDF: ' + err.message);
     } finally {
       setDownloadingId(null);
     }
@@ -355,7 +357,7 @@ export default function FieldWorkerReportsPage() {
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-500 uppercase block font-bold">Inspecting Worker</span>
-                  <span className="font-bold text-slate-900">{viewingReport.workerName || 'Er. Rajesh Patel'}</span>
+                  <span className="font-bold text-slate-900">{viewingReport.workerName || 'Field Worker'}</span>
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-500 uppercase block font-bold">Visit Date</span>

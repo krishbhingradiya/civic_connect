@@ -8,7 +8,7 @@ import {
   Mail,
   AlertTriangle,
   ShieldCheck,
-  Shield,
+  ArrowLeft,
   ArrowRight,
   Sparkles,
   Camera,
@@ -16,56 +16,53 @@ import {
   Clock,
   CheckCircle2,
   User,
+  Loader2,
+  Shield,
   ChevronDown,
+  HardHat,
+  Landmark,
+  ShieldAlert,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import GovernmentCaptcha from '../../components/common/GovernmentCaptcha';
 
-type SectorType = 'citizen' | 'government';
+type PortalTab = 'citizen' | 'government';
+type GovRoleKey = 'field_officer' | 'municipal_admin' | 'super_admin';
 
-interface RoleOption {
-  role: string;
-  label: string;
-  email: string;
-  pass: string;
-  badge: string;
-}
-
-const SECTOR_ROLES: Record<SectorType, RoleOption[]> = {
-  citizen: [
-    {
-      role: 'citizen',
-      label: 'Citizen (Rahul Mehta)',
-      email: 'citizen.rahul@example.com',
-      pass: 'Citizen@123',
-      badge: 'Public Grievance',
-    },
-  ],
-  government: [
-    {
-      role: 'field_officer',
-      label: 'Field Worker (Rajesh Patel)',
-      email: 'officer.rajesh@civicconnect.gov.in',
-      pass: 'Officer@123',
-      badge: 'PWD Inspector',
-    },
-    {
-      role: 'municipal_admin',
-      label: 'Municipality Admin',
-      email: 'admin@civicconnect.gov.in',
-      pass: 'Admin@123',
-      badge: 'Operations Desk',
-    },
-    {
-      role: 'super_admin',
-      label: 'Super Admin',
-      email: 'superadmin@civicconnect.gov.in',
-      pass: 'Admin@123',
-      badge: 'State Command',
-    },
-  ],
-};
+const GOV_ROLES: Array<{
+  role: GovRoleKey;
+  labelKey: string;
+  fallbackLabel: string;
+  demoKey: string;
+  demoFallback: string;
+  badgeText: string;
+}> = [
+  {
+    role: 'field_officer',
+    labelKey: 'auth.govRoleFieldWorker',
+    fallbackLabel: 'Field Worker',
+    demoKey: 'auth.govDemoFieldWorker',
+    demoFallback: 'Field Worker Demo',
+    badgeText: 'Field Inspection',
+  },
+  {
+    role: 'municipal_admin',
+    labelKey: 'auth.govRoleMunicipality',
+    fallbackLabel: 'Municipality',
+    demoKey: 'auth.govDemoMunicipality',
+    demoFallback: 'Municipality Demo',
+    badgeText: 'ULB Desk',
+  },
+  {
+    role: 'super_admin',
+    labelKey: 'auth.govRoleSuperAdmin',
+    fallbackLabel: 'Super Admin',
+    demoKey: 'auth.govDemoSuperAdmin',
+    demoFallback: 'Super Admin Demo',
+    badgeText: 'State Apex',
+  },
+];
 
 interface StorySlide {
   image: string;
@@ -120,15 +117,16 @@ export default function LoginPage() {
   const [searchParams] = useSearchParams();
   const redirect = searchParams.get('redirect') || '/';
 
-  const [selectedSector, setSelectedSector] = useState<SectorType>('government');
-  const [selectedRole, setSelectedRole] = useState<string>('field_officer');
-  const [email, setEmail] = useState('officer.rajesh@civicconnect.gov.in');
-  const [password, setPassword] = useState('Officer@123');
+  const [portalTab, setPortalTab] = useState<PortalTab>('citizen');
+  const [selectedGovRole, setSelectedGovRole] = useState<GovRoleKey>('field_officer');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [captchaInput, setCaptchaInput] = useState('');
-  const [isCaptchaValid, setIsCaptchaValid] = useState(true);
+  const [isCaptchaValid, setIsCaptchaValid] = useState(false);
   const [captchaError, setCaptchaError] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [demoLoadingRole, setDemoLoadingRole] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Background Slideshow State
@@ -141,9 +139,33 @@ export default function LoginPage() {
     return () => clearInterval(timer);
   }, []);
 
+  const routeAfterAuth = (userRole: string) => {
+    if (userRole === 'municipal_admin') {
+      navigate(redirect !== '/' ? redirect : '/municipality-admin/dashboard');
+    } else if (userRole === 'field_worker' || userRole === 'field_officer') {
+      navigate(redirect !== '/' ? redirect : '/field-worker/dashboard');
+    } else if (['department_officer', 'super_admin'].includes(userRole)) {
+      navigate(redirect !== '/' ? redirect : '/admin');
+    } else if (
+      [
+        'faculty_mentor',
+        'student_lead',
+        'university_admin',
+        'csr_lead',
+        'corporate_partner',
+        'industry_admin',
+      ].includes(userRole)
+    ) {
+      navigate('/portal-deprecated', { replace: true });
+    } else {
+      navigate(redirect !== '/' ? redirect : '/profile');
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email || !password) return;
+    if (loading || demoLoadingRole) return;
+    if (!email.trim() || !password) return;
 
     if (!isCaptchaValid) {
       setCaptchaError('Please enter the correct security captcha characters shown.');
@@ -155,37 +177,17 @@ export default function LoginPage() {
     setError(null);
 
     try {
+      const normalizedInput = email.trim();
+      const expectedRole = portalTab === 'citizen' ? 'citizen' : selectedGovRole;
       const res = await apiClient.post('/auth/login', {
-        email: email.trim().toLowerCase(),
+        email: normalizedInput.includes('@') ? normalizedInput.toLowerCase() : normalizedInput,
         password,
+        expectedRole,
       });
 
-      if (res.data.success) {
+      if (res.data.success && res.data.data?.token && res.data.data?.user) {
         login(res.data.data.token, res.data.data.user);
-        const userRole = res.data.data.user.role;
-        if (userRole === 'municipal_admin') {
-          navigate(redirect !== '/' ? redirect : '/municipality-admin/dashboard');
-        } else if (userRole === 'field_worker' || userRole === 'field_officer') {
-          navigate(redirect !== '/' ? redirect : '/field-worker/dashboard');
-        } else if (
-          ['department_officer', 'super_admin'].includes(userRole)
-        ) {
-          navigate(redirect !== '/' ? redirect : '/admin');
-        } else if (userRole === 'faculty_mentor') {
-          navigate(redirect !== '/' ? redirect : '/faculty');
-        } else if (userRole === 'student_lead') {
-          navigate(redirect !== '/' ? redirect : '/student-lead/dashboard');
-        } else if (userRole === 'university_admin') {
-          navigate(redirect !== '/' ? redirect : '/university');
-        } else if (userRole === 'csr_lead') {
-          navigate(redirect !== '/' ? redirect : '/csr/dashboard');
-        } else if (userRole === 'corporate_partner') {
-          navigate(redirect !== '/' ? redirect : '/corporate-partner/dashboard');
-        } else if (userRole === 'industry_admin') {
-          navigate(redirect !== '/' ? redirect : '/industry-admin/dashboard');
-        } else {
-          navigate(redirect);
-        }
+        routeAfterAuth(res.data.data.user.role);
       }
     } catch (err: any) {
       setError(getErrorMessage(err));
@@ -194,43 +196,22 @@ export default function LoginPage() {
     }
   };
 
-  const setDemoCredentials = (
-    demoEmail: string,
-    demoPass: string,
-    roleName?: string,
-    sectorName?: SectorType
-  ) => {
-    setEmail(demoEmail);
-    setPassword(demoPass);
-    if (roleName) setSelectedRole(roleName);
-    if (sectorName) setSelectedSector(sectorName);
-    setIsCaptchaValid(true);
-    setCaptchaError(null);
+  const handleDemoLogin = async (role: 'citizen' | GovRoleKey = 'citizen') => {
+    if (loading || demoLoadingRole) return;
+    setDemoLoadingRole(role);
     setError(null);
-  };
+    setCaptchaError(null);
 
-  const handleSectorClick = (sector: SectorType) => {
-    setSelectedSector(sector);
-    const firstRole = SECTOR_ROLES[sector][0];
-    setSelectedRole(firstRole.role);
-    setDemoCredentials(firstRole.email, firstRole.pass, firstRole.role, sector);
-  };
-
-  const handleRoleSelect = (roleVal: string) => {
-    setSelectedRole(roleVal);
-    let matched = SECTOR_ROLES[selectedSector].find((r) => r.role === roleVal);
-    if (!matched) {
-      for (const s of (['government', 'citizen'] as SectorType[])) {
-        const found = SECTOR_ROLES[s].find((r) => r.role === roleVal);
-        if (found) {
-          matched = found;
-          setSelectedSector(s);
-          break;
-        }
+    try {
+      const res = await apiClient.post('/auth/demo-login', { role });
+      if (res.data.success && res.data.data?.token && res.data.data?.user) {
+        login(res.data.data.token, res.data.data.user);
+        routeAfterAuth(res.data.data.user.role);
       }
-    }
-    if (matched) {
-      setDemoCredentials(matched.email, matched.pass, matched.role);
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setDemoLoadingRole(null);
     }
   };
 
@@ -242,9 +223,8 @@ export default function LoginPage() {
       {CIVIC_STORY_SLIDES.map((slide, idx) => (
         <div
           key={slide.image}
-          className={`absolute inset-0 transition-opacity duration-1000 ease-in-out ${
-            idx === currentSlideIndex ? 'opacity-100 scale-105' : 'opacity-0 scale-100 pointer-events-none'
-          }`}
+          className={`absolute inset-0 transition-opacity duration-1000 ease-in-out ${idx === currentSlideIndex ? 'opacity-100 scale-105' : 'opacity-0 scale-100 pointer-events-none'
+            }`}
           style={{
             transition: 'opacity 1.2s ease-in-out, transform 8s ease-out',
           }}
@@ -268,7 +248,19 @@ export default function LoginPage() {
       </div>
 
       {/* 4. MAIN WORKSPACE CONTAINER */}
-      <div className="relative z-20 w-full max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-center py-6">
+      <div className="relative z-20 w-full max-w-5xl mx-auto py-4 sm:py-6 space-y-4">
+        {/* Back to Landing Page Button */}
+        <div>
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold backdrop-blur-xs transition-all shadow-sm"
+          >
+            <ArrowLeft size={14} className="text-amber-300" />
+            <span>{t('auth.backToHome')}</span>
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
         {/* Left Col (5 cols): Civic Story & Platform Trust Context */}
         <div className="hidden lg:flex lg:col-span-5 flex-col justify-between text-white space-y-6">
           <div className="space-y-3">
@@ -310,9 +302,8 @@ export default function LoginPage() {
                 <button
                   key={i}
                   onClick={() => setCurrentSlideIndex(i)}
-                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                    i === currentSlideIndex ? 'w-6 bg-amber-400' : 'w-2 bg-slate-600'
-                  }`}
+                  className={`h-1.5 rounded-full transition-all cursor-pointer ${i === currentSlideIndex ? 'w-6 bg-amber-400' : 'w-2 bg-slate-600'
+                    }`}
                   aria-label={`Go to slide ${i + 1}`}
                 />
               ))}
@@ -392,27 +383,106 @@ export default function LoginPage() {
                 </div>
               </div>
 
-              {/* ROLE OPTION DROPDOWN MENU */}
-              <div>
-                <label className="block font-bold text-slate-800 mb-1">
-                  {t('auth.roleLabel')} <span className="text-red-500">*</span>
-                </label>
-                <div className="relative">
-                  <Shield className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                  <select
-                    value={selectedRole}
-                    onChange={(e) => handleRoleSelect(e.target.value)}
-                    className="w-full pl-10 pr-8 py-2.5 bg-slate-50 border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-700 focus:bg-white text-xs font-semibold appearance-none cursor-pointer"
-                  >
-                    {SECTOR_ROLES[selectedSector].map((opt) => (
-                      <option key={opt.role} value={opt.role}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={14} />
-                </div>
+              {/* Portal Access Tabs: Citizen Login vs Government Login */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPortalTab('citizen');
+                    setError(null);
+                  }}
+                  className={`p-2.5 rounded-lg border text-center transition-all cursor-pointer flex items-center justify-center gap-2 ${
+                    portalTab === 'citizen'
+                      ? 'bg-blue-50 border-blue-600 text-blue-900 font-bold ring-2 ring-blue-500/20 shadow-xs'
+                      : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700 font-medium'
+                  }`}
+                >
+                  <User size={16} className={portalTab === 'citizen' ? 'text-blue-700' : 'text-slate-500'} />
+                  <span className="text-xs font-bold">{t('auth.sectorCitizen')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPortalTab('government');
+                    setError(null);
+                  }}
+                  className={`p-2.5 rounded-lg border text-center transition-all cursor-pointer flex items-center justify-center gap-2 ${
+                    portalTab === 'government'
+                      ? 'bg-purple-50 border-purple-600 text-purple-900 font-bold ring-2 ring-purple-500/20 shadow-xs'
+                      : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700 font-medium'
+                  }`}
+                >
+                  <Building2 size={16} className={portalTab === 'government' ? 'text-purple-700' : 'text-slate-500'} />
+                  <span className="text-xs font-bold">{t('auth.sectorGovernment')}</span>
+                </button>
               </div>
+
+              {/* Restored Government Role Selection (Field Worker | Municipality | Super Admin) */}
+              {portalTab === 'government' && (
+                <div className="bg-slate-50/90 p-3 rounded-lg border border-slate-200 space-y-2.5 animate-in fade-in duration-150">
+                  <div>
+                    <label className="block font-bold text-slate-800 mb-1 text-[11px]">
+                      {t('auth.roleLabel')} <span className="text-red-500">*</span>
+                    </label>
+                    <div className="relative">
+                      <Shield className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
+                      <select
+                        value={selectedGovRole}
+                        onChange={(e) => {
+                          setSelectedGovRole(e.target.value as GovRoleKey);
+                          setError(null);
+                        }}
+                        aria-label={t('auth.roleLabel')}
+                        className="w-full pl-9 pr-8 py-2 bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-700 text-xs font-semibold appearance-none cursor-pointer"
+                      >
+                        {GOV_ROLES.map((opt) => (
+                          <option key={opt.role} value={opt.role}>
+                            {t(opt.labelKey, { defaultValue: opt.fallbackLabel })} ({opt.badgeText})
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={14} />
+                    </div>
+                  </div>
+
+                  {/* 3 Selectable Role Cards */}
+                  <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                    {GOV_ROLES.map((opt) => {
+                      const active = selectedGovRole === opt.role;
+                      const Icon =
+                        opt.role === 'field_officer'
+                          ? HardHat
+                          : opt.role === 'municipal_admin'
+                          ? Landmark
+                          : ShieldAlert;
+                      return (
+                        <button
+                          key={opt.role}
+                          type="button"
+                          onClick={() => {
+                            setSelectedGovRole(opt.role);
+                            setError(null);
+                          }}
+                          className={`p-2 rounded-md border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 ${
+                            active
+                              ? 'bg-blue-900 text-white border-blue-900 font-bold shadow-xs'
+                              : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-800 font-semibold'
+                          }`}
+                        >
+                          <Icon size={14} className={active ? 'text-amber-300' : 'text-blue-800'} />
+                          <span className="truncate w-full">
+                            {t(opt.labelKey, { defaultValue: opt.fallbackLabel })}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <p className="text-[10.5px] text-slate-600">
+                    {t('auth.govAccountHint')}
+                  </p>
+                </div>
+              )}
 
               {/* REALISTIC GOVERNMENT CAPTCHA COMPONENT */}
               <GovernmentCaptcha
@@ -424,92 +494,121 @@ export default function LoginPage() {
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || Boolean(demoLoadingRole)}
                 className="gov-button-primary w-full text-xs py-2.5 bg-blue-900 hover:bg-blue-800 shadow-md font-bold disabled:opacity-50 mt-1 cursor-pointer"
               >
                 {loading ? (
-                  <span>{t('auth.signingIn')}</span>
+                  <span className="flex items-center gap-2">
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>{t('auth.signingIn')}</span>
+                  </span>
                 ) : (
                   <>
                     <LogIn size={15} />
-                    <span>{t('auth.signInBtn')}</span>
+                    <span>
+                      {t('auth.signInBtn')}
+                      {portalTab === 'government'
+                        ? ` (${t(GOV_ROLES.find((g) => g.role === selectedGovRole)?.labelKey || '', {
+                            defaultValue:
+                              GOV_ROLES.find((g) => g.role === selectedGovRole)?.fallbackLabel || '',
+                          })})`
+                        : ''}
+                    </span>
                   </>
                 )}
               </button>
             </form>
 
-            {/* Quick 1-Click Role Login Boxes for Evaluators */}
+            {/* Separate Isolated Demo Logins */}
             <div className="space-y-2.5 pt-3 border-t border-slate-100">
-              <span className="text-[11px] font-bold text-slate-500 block text-center uppercase tracking-wider">
-                ⚡ {t('auth.quickDemoRoles')}
-              </span>
-
-              {/* 2 Primary Sector Boxes: Citizen, Government */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => handleSectorClick('citizen')}
-                  className={`p-2.5 rounded-lg border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 ${
-                    selectedSector === 'citizen'
-                      ? 'bg-blue-50 border-blue-600 text-blue-900 font-bold ring-2 ring-blue-500/20 shadow-xs'
-                      : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700 font-medium'
-                  }`}
-                >
-                  <User size={18} className={selectedSector === 'citizen' ? 'text-blue-700' : 'text-slate-500'} />
-                  <span className="text-xs leading-tight font-bold">{t('auth.sectorCitizen')}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleSectorClick('government')}
-                  className={`p-2.5 rounded-lg border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1 ${
-                    selectedSector === 'government'
-                      ? 'bg-purple-50 border-purple-600 text-purple-900 font-bold ring-2 ring-purple-500/20 shadow-xs'
-                      : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700 font-medium'
-                  }`}
-                >
-                  <Building2 size={18} className={selectedSector === 'government' ? 'text-purple-700' : 'text-slate-500'} />
-                  <span className="text-xs leading-tight font-bold">{t('auth.sectorGovernment')}</span>
-                </button>
+              <div className="flex items-center gap-2 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                <span className="h-px flex-1 bg-slate-200" />
+                <span>
+                  {portalTab === 'citizen' ? t('auth.orDivider') : t('auth.govDemoHeading')}
+                </span>
+                <span className="h-px flex-1 bg-slate-200" />
               </div>
 
-              {/* Sub-role options for the active sector */}
-              {selectedSector !== 'citizen' && (
-                <div className="bg-slate-50/80 p-2 rounded-lg border border-slate-200/80 space-y-1.5 animate-in fade-in duration-200">
-                  <div className="flex items-center justify-between text-[10px] text-slate-500 font-semibold px-0.5">
-                    <span>
-                      Active Sector: <strong className="text-slate-800 capitalize">{selectedSector}</strong>
-                    </span>
-                    <span className="text-blue-700 font-bold">1-Click Auto Fill</span>
+              {portalTab === 'citizen' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleDemoLogin('citizen')}
+                    disabled={loading || Boolean(demoLoadingRole)}
+                    className="w-full py-2.5 px-4 rounded-lg border-2 border-amber-400 bg-amber-50 hover:bg-amber-100/80 text-amber-950 font-extrabold text-xs shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {demoLoadingRole === 'citizen' ? (
+                      <>
+                        <Loader2 size={15} className="animate-spin text-amber-700" />
+                        <span>{t('auth.tryDemoLoading')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles size={15} className="text-amber-600" />
+                        <span>{t('auth.tryCitizenDemoBtn')}</span>
+                      </>
+                    )}
+                  </button>
+                  <p className="text-[10px] text-center text-slate-500">
+                    {t('auth.tryDemoSublabel')}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {GOV_ROLES.map((opt) => {
+                      const isSelected = selectedGovRole === opt.role;
+                      const isThisLoading = demoLoadingRole === opt.role;
+                      return (
+                        <button
+                          key={opt.role}
+                          type="button"
+                          onClick={() => handleDemoLogin(opt.role)}
+                          disabled={loading || Boolean(demoLoadingRole)}
+                          className={`py-2 px-2.5 rounded-lg border-2 font-extrabold text-[11px] shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                            isSelected
+                              ? 'border-amber-500 bg-amber-50 hover:bg-amber-100 text-amber-950 ring-2 ring-amber-400/30'
+                              : 'border-slate-300 bg-slate-50 hover:bg-amber-50/70 hover:border-amber-400 text-slate-800'
+                          }`}
+                        >
+                          {isThisLoading ? (
+                            <Loader2 size={13} className="animate-spin text-amber-700 shrink-0" />
+                          ) : (
+                            <Sparkles size={13} className="text-amber-600 shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {t(opt.demoKey, { defaultValue: opt.demoFallback })}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5 text-[11px]">
-                    {SECTOR_ROLES[selectedSector].map((opt) => (
-                      <button
-                        key={opt.role}
-                        type="button"
-                        onClick={() => handleRoleSelect(opt.role)}
-                        className={`p-1.5 rounded-md border text-center transition-colors cursor-pointer truncate ${
-                          selectedRole === opt.role
-                            ? 'bg-blue-900 text-white border-blue-900 font-bold shadow-xs'
-                            : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-800 font-medium'
-                        }`}
-                        title={opt.label}
-                      >
-                        {opt.label.split('(')[0].trim()}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                  <p className="text-[10px] text-center text-slate-500">
+                    {t('auth.govDemoSublabel')}
+                  </p>
+                </>
               )}
             </div>
 
-            <div className="text-center pt-1 text-xs text-slate-600">
-              <span>{t('auth.noAccount')} </span>
-              <Link to="/register" className="text-blue-700 font-bold hover:underline">
-                {t('auth.registerHere')}
-              </Link>
+            <div className="text-center pt-1 text-xs text-slate-600 space-y-1.5">
+              <div>
+                <span>{t('auth.noAccount')} </span>
+                <Link to="/register" className="text-blue-700 font-bold hover:underline">
+                  {t('auth.registerHere')}
+                </Link>
+              </div>
+              <div>
+                <Link
+                  to="/"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-blue-900 transition-colors"
+                >
+                  <ArrowLeft size={12} />
+                  <span>{t('auth.backToHome')}</span>
+                </Link>
+              </div>
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>

@@ -4,7 +4,10 @@ import { ComplaintCategory, ComplaintPriority } from '../types';
 export interface IAIAnalysis extends Document {
   _id: mongoose.Types.ObjectId;
   complaintId: mongoose.Types.ObjectId;
-  provider: 'gemini' | 'fallback';
+  provider: 'groq' | 'gemini' | 'fallback';
+  modelName?: string;
+  fallbackUsed?: boolean;
+  overallDecision?: string;
   category: ComplaintCategory;
   subcategory?: string;
   severity: number; // 1-10
@@ -32,9 +35,15 @@ const aiAnalysisSchema = new Schema<IAIAnalysis>(
     },
     provider: {
       type: String,
-      enum: ['gemini', 'fallback'],
+      enum: ['groq', 'gemini', 'fallback'],
       required: true,
     },
+    modelName: String,
+    fallbackUsed: {
+      type: Boolean,
+      default: false,
+    },
+    overallDecision: String,
     category: {
       type: String,
       required: true,

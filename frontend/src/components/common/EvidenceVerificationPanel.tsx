@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { EvidenceVerification, HumanReviewDecision } from '../../types';
 import { apiClient, getErrorMessage } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 import EvidenceVerificationBadge from './EvidenceVerificationBadge';
 
 interface EvidenceVerificationPanelProps {
@@ -37,6 +38,7 @@ export default function EvidenceVerificationPanel({
   onUpdate,
 }: EvidenceVerificationPanelProps) {
   const { t } = useTranslation();
+  const toast = useToast();
   const [overrideDecision, setOverrideDecision] = useState<HumanReviewDecision>('ACCEPTED');
   const [overrideNotes, setOverrideNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -68,7 +70,7 @@ export default function EvidenceVerificationPanel({
         if (onUpdate) onUpdate();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setSubmitting(false);
     }

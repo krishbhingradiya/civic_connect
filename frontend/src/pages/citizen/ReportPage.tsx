@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -39,13 +39,17 @@ import {
   RefreshCw,
   CopyCheck,
   Film,
+  Languages,
+  RotateCw,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
+import { translateCivicText, SupportedLang } from '../../utils/translator';
 import { useAuth } from '../../context/AuthContext';
 import { useOffline } from '../../context/OfflineContext';
 import LocationPicker from '../../components/common/LocationPicker';
 import EvidenceUploader from '../../components/common/EvidenceUploader';
 import VoiceRecorder from '../../components/common/VoiceRecorder';
+import CategoryGuidancePanel from '../../components/common/CategoryGuidancePanel';
 import { ComplaintCategory, ComplaintPriority } from '../../types';
 import {
   EvidenceRecord,
@@ -263,6 +267,32 @@ const CATEGORY_ID_TO_BACKEND_MAP: Record<string, ComplaintCategory> = {
   other: 'other',
 };
 
+function resolveBackendCategory(catId: string, subcat?: string): ComplaintCategory {
+  const sub = (subcat || '').trim().toLowerCase();
+  if (catId === 'sanitation_waste') {
+    if (sub.includes('drainage') || sub.includes('sewage')) return 'drainage';
+    return 'garbage';
+  }
+  if (catId === 'urban_infrastructure') {
+    if (sub.includes('street lighting') || sub.includes('light')) return 'streetlight';
+    if (sub.includes('drainage')) return 'drainage';
+    if (sub.includes('traffic')) return 'traffic';
+    if (sub.includes('public infrastructure')) return 'public_property';
+    return 'road_damage';
+  }
+  if (catId === 'environment') {
+    if (sub.includes('green spaces') || sub.includes('deforestation') || sub.includes('tree')) return 'fallen_tree';
+    if (sub.includes('water pollution')) return 'water';
+    return 'other';
+  }
+  if (catId === 'public_service_delivery') {
+    if (sub.includes('water')) return 'water';
+    if (sub.includes('electricity')) return 'streetlight';
+    if (sub.includes('sanitation')) return 'garbage';
+  }
+  return CATEGORY_ID_TO_BACKEND_MAP[catId] || 'other';
+}
+
 const PROBLEM_IMPACT_OPTIONS = [
   'Residents',
   'Students',
@@ -306,11 +336,32 @@ export default function ReportPage() {
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
   const [address, setAddress] = useState('');
+  const [complaintTitle, setComplaintTitle] = useState('');
   const [description, setDescription] = useState('');
   const [problemImpact, setProblemImpact] = useState<string[]>([]);
   const [problemSince, setProblemSince] = useState<string>('');
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [voiceBlob, setVoiceBlob] = useState<Blob | null>(null);
+  const [isTranslatingDesc, setIsTranslatingDesc] = useState(false);
+  const [descLang, setDescLang] = useState<SupportedLang>('en');
+  const [descTranslateError, setDescTranslateError] = useState<string | null>(null);
+
+  const handleTranslateDescription = async (lang: SupportedLang) => {
+    if (!description.trim()) return;
+    setIsTranslatingDesc(true);
+    setDescTranslateError(null);
+    setDescLang(lang);
+    try {
+      const translated = await translateCivicText(description, lang);
+      setDescription(translated);
+      setValidationError(null);
+      invalidateAiAssessment();
+    } catch (err: any) {
+      setDescTranslateError(err?.message || 'Unable to translate description right now.');
+    } finally {
+      setIsTranslatingDesc(false);
+    }
+  };
 
   const toggleProblemImpact = (impact: string) => {
     setProblemImpact((prev) =>
@@ -330,7 +381,13 @@ export default function ReportPage() {
 
   // AI Validation State & Types
   interface AIValidationResult {
-    overallStatus: 'PASS' | 'NEEDS_CORRECTION' | 'REJECTED';
+    overallStatus: 'PASS' | 'REJECT' | 'REVIEW' | 'NEEDS_CORRECTION' | 'REJECTED';
+    threeWayStatus?: 'PASS' | 'REJECT' | 'REVIEW';
+    categoryMatch?: boolean;
+    descriptionMatch?: boolean;
+    imageMatch?: boolean;
+    detectedIssue?: string;
+    reason?: string;
     descriptionValidation: {
       valid: boolean;
       reason: string;
@@ -380,6 +437,60 @@ export default function ReportPage() {
       masterComplaintDate?: string;
       nearbyCount?: number;
     };
+    analysisMethod?: string;
+    confidence?: number;
+    recommended_category?: string;
+    category?: string;
+    recommended_department?: string;
+    reasoning_summary?: string;
+    evidence_observations?: string[];
+    visible_objects?: string[];
+    location_context?: string;
+    problem_type?: string;
+    problem_detected?: boolean;
+    requires_clarification?: boolean;
+    clarification_question?: string | null;
+    safety_hazard?: boolean;
+    problem_confidence?: number;
+    visual_evidence_confidence?: number;
+    department_confidence?: number;
+    provider?: 'gemini' | 'groq' | 'none';
+    model?: string;
+    providerMetadata?: {
+      provider: string;
+      model: string;
+      fallbackUsed: boolean;
+      fallbackReason?: string;
+    };
+    overallDecision?: string;
+    failedFactors?: Array<{
+      factor: string;
+      status: string;
+      explanation: string;
+      recommendedCorrection: string;
+    }>;
+    questions?: Array<{
+      id: string;
+      factor: string;
+      question: string;
+      actionHint: string;
+      step: number;
+    }>;
+    questionNecessary?: boolean;
+    auditHistory?: any[];
+    authenticity?: {
+      status: string;
+      authenticityAssessment: string;
+      indicators: string[];
+      metadataAvailability: string;
+      limitations: string[];
+    };
+    location?: {
+      status: string;
+      wardNumber?: number;
+      wardName?: string;
+      reason?: string;
+    };
   }
 
   const [aiValidationResult, setAiValidationResult] = useState<AIValidationResult | null>(null);
@@ -404,6 +515,7 @@ export default function ReportPage() {
 
   // AI Assessment Gate States: 'idle' | 'analyzing' | 'ready' | 'failed'
   const [aiStatus, setAiStatus] = useState<'idle' | 'analyzing' | 'ready' | 'failed'>('idle');
+  const [aiAnalysisStage, setAiAnalysisStage] = useState<string>('Analyzing selected category...');
   const [aiAssessmentToken, setAiAssessmentToken] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [evidenceValidation, setEvidenceValidation] = useState<{
@@ -416,23 +528,33 @@ export default function ReportPage() {
     allowSubmission: boolean;
   } | null>(null);
 
-  const selectedCategoryConfig = CATEGORIES.find((c) => c.id === selectedCategoryId);
+  const [previewCategoryId, setPreviewCategoryId] = useState<string | null>(null);
+  const [previewAnchorEl, setPreviewAnchorEl] = useState<HTMLElement | null>(null);
 
-  const handleMainCategorySelect = (catId: string, catName: string) => {
+  const selectedCategoryConfig = CATEGORIES.find((c) => c.id === selectedCategoryId);
+  const previewCategoryConfig = CATEGORIES.find((c) => c.id === previewCategoryId);
+
+  const handleMainCategorySelect = (catId: string, catName: string, anchorEl?: HTMLElement | null) => {
     if (selectedCategoryId !== catId) {
       setSelectedCategoryId(catId);
       setMainCategory(catName);
-      setCategory(CATEGORY_ID_TO_BACKEND_MAP[catId] || 'other');
+      setCategory(resolveBackendCategory(catId, ''));
       setSubcategory('');
       setOtherCategoryText('');
       setValidationError(null);
       invalidateAiAssessment();
+      setPreviewCategoryId(catId);
+      if (anchorEl) setPreviewAnchorEl(anchorEl);
+    } else {
+      setPreviewCategoryId((prev) => (prev === catId ? null : catId));
+      if (anchorEl) setPreviewAnchorEl(anchorEl);
     }
   };
 
   const handleSubcategorySelect = (sub: string) => {
     if (subcategory !== sub) {
       setSubcategory(sub);
+      setCategory(resolveBackendCategory(selectedCategoryId, sub));
       if (sub !== 'Other') {
         setOtherCategoryText('');
       }
@@ -441,13 +563,40 @@ export default function ReportPage() {
     }
   };
 
-  // Trigger AI assessment when entering review step or when explicitly requested
-  const runAiAssessment = async () => {
+  const aiAnalyzingRef = useRef(false);
+  const [clarificationInput, setClarificationInput] = useState<string>('');
+  const [clarificationAttempt, setClarificationAttempt] = useState<number>(0);
+  const [askedQuestionsHistory, setAskedQuestionsHistory] = useState<string[]>([]);
+  const [auditHistory, setAuditHistory] = useState<any[]>([]);
+
+  // Trigger strict multimodal AI consistency validation when entering Review or retrying
+  const runAiAssessment = async (clarificationTextOverride?: string, attemptOverride?: number) => {
+    if (aiAnalyzingRef.current) return;
+    if (!isAuthenticated) {
+      setAiStatus('failed');
+      setAiError('Please sign in to complete AI verification and submit your complaint.');
+      return;
+    }
+
+    aiAnalyzingRef.current = true;
     setAiStatus('analyzing');
+    setAiAnalysisStage('Analyzing selected category...');
     setAiError(null);
     setAiAssessmentToken(null);
     setEvidenceValidation(null);
     setAiValidationResult(null);
+
+    const stageMessages = [
+      'Analyzing selected category...',
+      'Understanding complaint description...',
+      'Analyzing uploaded image...',
+      'Verifying GIS location & cross-checking evidence...',
+    ];
+    let stageIdx = 0;
+    const stageTimer = window.setInterval(() => {
+      stageIdx = Math.min(stageMessages.length - 1, stageIdx + 1);
+      setAiAnalysisStage(stageMessages[stageIdx]);
+    }, 850);
 
     const effectiveSubcategory =
       mainCategory === 'Other' || selectedCategoryId === 'other'
@@ -457,22 +606,48 @@ export default function ReportPage() {
         : subcategory;
 
     const primaryEvidence = evidenceRecords[0];
+    const baseDescription = (description || voiceTranscript).trim();
+    const activeClarification = (clarificationTextOverride ?? '').trim();
+    const backendCategory = resolveBackendCategory(selectedCategoryId, subcategory) || category || 'other';
 
     try {
-      const res = await apiClient.post('/ai/classify-complaint', {
-        description: description.trim(),
-        category: category || 'other',
-        subcategory: effectiveSubcategory,
-        otherCategoryText: otherCategoryText.trim(),
-        voiceTranscript: voiceTranscript.trim(),
-        problemImpact,
-        problemSince,
-        latitude: latitude ?? primaryEvidence?.latitude,
-        longitude: longitude ?? primaryEvidence?.longitude,
-        accuracy: primaryEvidence?.accuracy || 15,
-        address: address || primaryEvidence?.address || primaryEvidence?.locationName || '',
-        evidenceMetadata: evidenceRecords.length > 0 ? evidenceRecords : undefined,
-        photoBase64: previews[0] || undefined,
+      const formData = new FormData();
+      if (complaintTitle.trim()) formData.append('title', complaintTitle.trim());
+      formData.append('description', baseDescription);
+      formData.append('category', backendCategory);
+      formData.append('mainCategoryLabel', mainCategory || backendCategory);
+      if (effectiveSubcategory) formData.append('subcategory', effectiveSubcategory);
+      if (otherCategoryText.trim()) formData.append('otherCategoryText', otherCategoryText.trim());
+      if (voiceTranscript.trim()) formData.append('voiceTranscript', voiceTranscript.trim());
+      if (activeClarification) formData.append('clarificationResponse', activeClarification);
+      formData.append('clarificationAttempt', String(attemptOverride ?? clarificationAttempt));
+      if (askedQuestionsHistory.length > 0) {
+        formData.append('previousQuestions', JSON.stringify(askedQuestionsHistory));
+      }
+      if (auditHistory.length > 0) {
+        formData.append('previousAuditHistory', JSON.stringify(auditHistory));
+      }
+      if (problemImpact.length > 0) formData.append('problemImpact', JSON.stringify(problemImpact));
+      if (problemSince) formData.append('problemSince', problemSince);
+      const effLat = latitude ?? primaryEvidence?.latitude;
+      const effLng = longitude ?? primaryEvidence?.longitude;
+      if (effLat !== undefined && effLat !== null) formData.append('latitude', String(effLat));
+      if (effLng !== undefined && effLng !== null) formData.append('longitude', String(effLng));
+      formData.append('accuracy', String(primaryEvidence?.accuracy || 15));
+      formData.append('address', address || primaryEvidence?.address || primaryEvidence?.locationName || '');
+      if (evidenceRecords.length > 0) {
+        formData.append('evidenceMetadata', JSON.stringify(evidenceRecords));
+      }
+
+      // Send the exact uploaded/geotagged image File(s) so SHA-256 hash matches POST /api/complaints
+      files
+        .filter((f) => f?.type?.toLowerCase().startsWith('image/'))
+        .forEach((imgFile) => {
+          formData.append('photos', imgFile);
+        });
+
+      const res = await apiClient.post('/ai/classify-complaint', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
       });
 
       if (res.data.success && res.data.data) {
@@ -481,24 +656,47 @@ export default function ReportPage() {
         setAiAdvisory(valData.analysis || null);
         setEvidenceValidation(valData.evidenceValidation || valData.analysis?.evidenceValidation || null);
         setAiAssessmentToken(valData.assessmentToken || null);
+        if (Array.isArray(valData.questions) && valData.questions.length > 0) {
+          setAskedQuestionsHistory((prev) => [
+            ...prev,
+            ...valData.questions.map((q: any) => q.question).filter(Boolean),
+          ]);
+        }
+        if (Array.isArray(valData.auditHistory)) {
+          setAuditHistory(valData.auditHistory);
+        }
         setAiStatus('ready');
       } else {
         setAiStatus('failed');
-        setAiError('AI assessment could not be completed. Please retry.');
+        setAiError('Verification service could not complete consistency analysis. Please retry.');
       }
     } catch (err: any) {
-      setAiStatus('failed');
-      setAiError('AI assessment could not be completed. Please retry.');
+      const errBody = err?.response?.data;
+      if (errBody?.data?.overallStatus === 'REJECT' || errBody?.data?.overallStatus === 'REVIEW') {
+        setAiValidationResult(errBody.data);
+        setAiAssessmentToken(null);
+        setAiStatus('ready');
+      } else {
+        setAiStatus('failed');
+        setAiError(
+          errBody?.error?.message ||
+            getErrorMessage(err) ||
+            'AI evidence validation service is temporarily unavailable. Please retry.'
+        );
+      }
+    } finally {
+      window.clearInterval(stageTimer);
+      aiAnalyzingRef.current = false;
     }
   };
 
   useEffect(() => {
-    if (step === 5) {
+    if (step === 5 && isAuthenticated) {
       if (aiStatus === 'idle' || aiStatus === 'failed') {
         runAiAssessment();
       }
     }
-  }, [step]);
+  }, [step, isAuthenticated]);
 
   // If user modifies key report contents, invalidate old AI assessment
   const invalidateAiAssessment = () => {
@@ -758,6 +956,7 @@ export default function ReportPage() {
   };
 
   const handleSubmit = async () => {
+    if (isSubmitting) return;
     setServerError(null);
     setValidationError(null);
 
@@ -801,8 +1000,9 @@ export default function ReportPage() {
           problemImpact,
           problemSince,
         });
-        alert('You are currently offline. Your report has been saved safely as a local draft!');
-        navigate('/my-reports');
+        navigate('/my-reports', {
+          state: { notice: 'Offline mode detected: your complaint was saved safely as a local draft.' },
+        });
         return;
       } catch (e) {
         setServerError('Failed to save offline draft.');
@@ -836,11 +1036,15 @@ export default function ReportPage() {
 
     try {
       const formData = new FormData();
-      formData.append('category', category || 'other');
+      const resolvedBackendCat = resolveBackendCategory(selectedCategoryId, subcategory) || category || 'other';
+      formData.append('category', resolvedBackendCat);
       if (effectiveSubcategory) {
         formData.append('subcategory', `${mainCategory !== 'Other' ? mainCategory + ' — ' : ''}${effectiveSubcategory}`);
       }
-      formData.append('description', description || voiceTranscript);
+      if (complaintTitle.trim()) {
+        formData.append('title', complaintTitle.trim());
+      }
+      formData.append('description', (description || voiceTranscript).trim());
       formData.append('latitude', String(latitude));
       formData.append('longitude', String(longitude));
       formData.append('address', address);
@@ -979,7 +1183,7 @@ export default function ReportPage() {
               className="gov-button-primary text-xs py-2.5 px-6 shadow-sm flex items-center gap-1.5 bg-blue-900 hover:bg-blue-800 cursor-pointer"
             >
               <Download size={14} />
-              <span>Download Official Report (PDF)</span>
+              <span>{t('reportExtra.downloadOfficialPdf')}</span>
             </button>
 
             <Link
@@ -999,7 +1203,10 @@ export default function ReportPage() {
                 setSubcategory('');
                 setOtherCategoryText('');
                 setCategory('');
+                setComplaintTitle('');
                 setDescription('');
+                setAskedQuestionsHistory([]);
+                setAuditHistory([]);
                 setFiles([]);
                 setPreviews([]);
                 setEvidenceRecords([]);
@@ -1079,41 +1286,64 @@ export default function ReportPage() {
 
       {/* STEP 1: CATEGORY SELECTION */}
       {step === 1 && (
-        <div className="gov-card p-6 bg-white border border-slate-200 rounded-xl space-y-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-slate-900">
-              {t('report.selectCategory')} <span className="text-red-500">*</span>
-            </h2>
-            <span className="text-xs text-slate-500">Step 1 of 5</span>
+        <div className="gov-card p-5 sm:p-6 bg-white border border-slate-200 rounded-xl space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                {t('report.selectCategory')} <span className="text-red-500">*</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {t('categoryGuide.ui.tapHint', { defaultValue: 'Tap any category below to see real photos and simple examples.' })}
+              </p>
+            </div>
+            <span className="text-xs font-medium text-slate-500">
+              {t('categoryGuide.ui.stepLabel', { defaultValue: 'Step 1 of 5' })}
+            </span>
           </div>
 
-          {/* Main Categories Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {CATEGORIES.map((c) => {
-              const Icon = c.icon;
-              const isSelected = selectedCategoryId === c.id;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => handleMainCategorySelect(c.id, c.name)}
-                  className={`p-4 rounded-lg border text-left flex flex-col items-center text-center gap-2 transition-all cursor-pointer ${
-                    isSelected
-                      ? 'border-blue-700 bg-blue-50/80 text-blue-950 ring-2 ring-blue-700/20 shadow-xs font-bold'
-                      : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
-                  }`}
-                >
-                  <div
-                    className={`w-10 h-10 rounded-lg flex items-center justify-center ${
-                      isSelected ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-600'
+          {/* Main Categories Grid (all cards stay visible; floating preview opens near selected card inside section) */}
+          <div className="relative">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {CATEGORIES.map((c) => {
+                const Icon = c.icon;
+                const isSelected = selectedCategoryId === c.id;
+                const isPreviewOpen = previewCategoryId === c.id;
+                const translatedName = t(`categoryGuide.${c.id}.name`, { defaultValue: c.name });
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    data-category-card="true"
+                    aria-pressed={isSelected}
+                    aria-expanded={isPreviewOpen}
+                    onClick={(e) => handleMainCategorySelect(c.id, c.name, e.currentTarget)}
+                    className={`p-4 rounded-lg border text-left flex flex-col items-center text-center gap-2 transition-all duration-200 cursor-pointer ${
+                      isSelected
+                        ? 'border-blue-700 bg-blue-50/80 text-blue-950 ring-2 ring-blue-700/20 shadow-xs font-bold'
+                        : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
                     }`}
                   >
-                    <Icon size={20} />
-                  </div>
-                  <span className="text-xs">{c.name}</span>
-                </button>
-              );
-            })}
+                    <div
+                      className={`w-10 h-10 rounded-lg flex items-center justify-center ${
+                        isSelected ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      <Icon size={20} />
+                    </div>
+                    <span className="text-xs leading-snug">{translatedName}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {previewCategoryConfig && (
+              <CategoryGuidancePanel
+                categoryId={previewCategoryConfig.id}
+                icon={previewCategoryConfig.icon}
+                anchorEl={previewAnchorEl}
+                onClose={() => setPreviewCategoryId(null)}
+              />
+            )}
           </div>
 
           {/* Dynamic Subcategories Section (for all categories except 'other') */}
@@ -1121,7 +1351,7 @@ export default function ReportPage() {
             <div className="space-y-3 pt-4 border-t border-slate-200">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900">
-                  Select Subcategory <span className="text-red-500">*</span>
+                  {t('categoryGuide.ui.selectSubcategoryTitle', { defaultValue: 'Select Subcategory' })} <span className="text-red-500">*</span>
                 </h3>
               </div>
 
@@ -1201,7 +1431,7 @@ export default function ReportPage() {
                 Upload photo from your device gallery or capture live photo/video.
               </p>
             </div>
-            <span className="text-xs text-slate-500">Step 2 of 5</span>
+            <span className="text-xs text-slate-500">{t('reportExtra.step2Of5')}</span>
           </div>
 
           <EvidenceUploader
@@ -1238,7 +1468,7 @@ export default function ReportPage() {
                 Verify the precise geographic location from your live evidence capture.
               </p>
             </div>
-            <span className="text-xs text-slate-500">Step 3 of 5</span>
+            <span className="text-xs text-slate-500">{t('reportExtra.step3Of5')}</span>
           </div>
 
           <LocationPicker
@@ -1264,7 +1494,25 @@ export default function ReportPage() {
                 Provide clear defect details or record an audio voice note.
               </p>
             </div>
-            <span className="text-xs text-slate-500">Step 4 of 5</span>
+            <span className="text-xs text-slate-500">{t('reportExtra.step4Of5')}</span>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-slate-800">
+              Complaint Title <span className="text-[11px] font-normal text-slate-400">(Optional short headline)</span>
+            </label>
+            <input
+              type="text"
+              maxLength={150}
+              value={complaintTitle}
+              onChange={(e) => {
+                setComplaintTitle(e.target.value);
+                setValidationError(null);
+                invalidateAiAssessment();
+              }}
+              placeholder="e.g. Deep pothole blocking traffic near Sector 4 bus stand"
+              className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-md text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+            />
           </div>
 
           <div className="space-y-2">
@@ -1277,10 +1525,48 @@ export default function ReportPage() {
               onChange={(e) => {
                 setDescription(e.target.value);
                 setValidationError(null);
+                setDescTranslateError(null);
               }}
               placeholder={t('report.descPlaceholder')}
               className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-md text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700 leading-relaxed"
             />
+            {description.trim() && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-slate-500 font-semibold flex items-center gap-1">
+                    <Languages size={13} className="text-blue-700" />
+                    <span>{t('reportExtra.instantTranslate')}</span>
+                  </span>
+                  {(
+                    [
+                      { code: 'hi' as const, label: '🇮🇳 हिन्दी (Hindi)' },
+                      { code: 'gu' as const, label: '🇮🇳 ગુજરાતી (Gujarati)' },
+                      { code: 'en' as const, label: '🇬🇧 English' },
+                    ]
+                  ).map((langOpt) => (
+                    <button
+                      key={langOpt.code}
+                      type="button"
+                      onClick={() => handleTranslateDescription(langOpt.code)}
+                      disabled={isTranslatingDesc}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
+                        descLang === langOpt.code
+                          ? 'bg-blue-900 text-white border-blue-900 shadow-2xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      {isTranslatingDesc && descLang === langOpt.code ? (
+                        <RotateCw size={11} className="animate-spin" />
+                      ) : null}
+                      {langOpt.label}
+                    </button>
+                  ))}
+                </div>
+                {descTranslateError && (
+                  <p className="text-[11px] font-medium text-red-600">{descTranslateError}</p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* SIDE-BY-SIDE: Problem Impact * & Problem Since */}
@@ -1289,7 +1575,7 @@ export default function ReportPage() {
             <div className="md:col-span-7 space-y-2 bg-slate-50/70 p-3.5 rounded-xl border border-slate-200/80">
               <div className="flex items-center justify-between">
                 <label className="flex items-center gap-1 text-xs font-bold text-slate-800">
-                  <span>Problem Impact</span>
+                  <span>{t('reportExtra.problemImpact')}</span>
                   <span className="text-red-500">*</span>
                 </label>
                 <span className="text-[11px] text-slate-400 font-normal">
@@ -1323,7 +1609,7 @@ export default function ReportPage() {
                 <div className="flex items-center justify-between">
                   <label htmlFor="problem-since-select" className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
                     <Clock size={13} className="text-blue-700" />
-                    <span>Problem Since</span>
+                    <span>{t('reportExtra.problemSince')}</span>
                   </label>
                   <span className="text-[11px] text-slate-400 font-normal">
                     (Optional)
@@ -1337,7 +1623,7 @@ export default function ReportPage() {
                     onChange={(e) => handleProblemSinceChange(e.target.value)}
                     className="w-full appearance-none pl-3.5 pr-9 py-2.5 bg-white border border-slate-300 hover:border-slate-400 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/20 rounded-lg text-xs sm:text-sm font-medium text-slate-800 transition-all cursor-pointer shadow-2xs"
                   >
-                    <option value="">Select when problem started</option>
+                    <option value="">{t('reportExtra.selectProblemSince')}</option>
                     {PROBLEM_SINCE_OPTIONS.map((opt) => (
                       <option key={opt} value={opt}>
                         {opt}
@@ -1372,7 +1658,7 @@ export default function ReportPage() {
               transcript={voiceTranscript}
               onTranscriptChange={(text) => {
                 setVoiceTranscript(text);
-                if (!description && text) {
+                if (text && (!description || description === voiceTranscript)) {
                   setDescription(text);
                 }
                 setValidationError(null);
@@ -1395,37 +1681,98 @@ export default function ReportPage() {
                 {t('report.reviewSubtitle')}
               </p>
             </div>
-            <span className="text-xs text-slate-500">Step 5 of 5</span>
+            <span className="text-xs text-slate-500">{t('reportExtra.step5Of5')}</span>
           </div>
 
-          {/* AI QUALITY & RISK GATE VALIDATION BOX */}
+          {/* THREE-WAY AI CONSISTENCY VALIDATION GATE */}
           <div className="space-y-3">
-            {aiStatus === 'analyzing' && (
-              <div className="p-6 rounded-xl border border-blue-200 bg-blue-50/70 flex flex-col items-center justify-center text-center space-y-2.5">
-                <RefreshCw size={26} className="text-blue-700 animate-spin" />
-                <div>
-                  <h4 className="font-bold text-sm text-blue-950">Analyzing submission...</h4>
-                  <p className="text-xs text-blue-700 max-w-md mt-0.5">
-                    CivicConnect AI Quality & Risk Gate is cross-verifying description quality, category consistency, live photographic evidence relevance, and GPS sensor lock.
+            {!isAuthenticated && (
+              <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5">
+                  <h4 className="font-bold text-slate-900">{t('reportExtra.signInRequiredTitle')}</h4>
+                  <p className="text-slate-600">
+                    Your validation token is cryptographically bound to your citizen account. Please sign in to run AI consistency verification and submit.
                   </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sessionStorage.setItem(
+                      'pending_report',
+                      JSON.stringify({
+                        mainCategory,
+                        selectedCategoryId,
+                        subcategory,
+                        otherCategoryText,
+                        category,
+                        description,
+                        latitude,
+                        longitude,
+                        address,
+                        voiceTranscript,
+                        problemImpact,
+                        problemSince,
+                      })
+                    );
+                    navigate('/login?redirect=/report');
+                  }}
+                  className="px-4 py-2 bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-bold rounded-lg cursor-pointer"
+                >
+                  Sign In to Verify & Submit
+                </button>
+              </div>
+            )}
+
+            {aiStatus === 'analyzing' && (
+              <div className="p-6 rounded-xl border border-blue-200 bg-blue-50/70 space-y-3">
+                <div className="flex items-center gap-3">
+                  <RefreshCw size={24} className="text-blue-700 animate-spin shrink-0" />
+                  <div>
+                    <h4 className="font-bold text-sm text-blue-950">{aiAnalysisStage}</h4>
+                    <p className="text-xs text-blue-700">
+                      Running strict three-way consistency validation across your category, description, and photographic evidence.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-[11px]">
+                  {[
+                    'Analyzing selected category...',
+                    'Understanding complaint description...',
+                    'Analyzing uploaded image...',
+                    'Comparing all three inputs...',
+                  ].map((stageLabel) => {
+                    const active = aiAnalysisStage === stageLabel;
+                    return (
+                      <div
+                        key={stageLabel}
+                        className={`px-2.5 py-2 rounded-lg border font-semibold ${
+                          active
+                            ? 'bg-blue-900 text-white border-blue-900'
+                            : 'bg-white/80 text-blue-900 border-blue-200'
+                        }`}
+                      >
+                        {stageLabel}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
 
             {aiError && (
-              <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 flex items-center justify-between">
+              <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 flex items-center justify-between gap-3">
                 <span>{aiError}</span>
                 <button
                   type="button"
-                  onClick={runAiAssessment}
-                  className="px-3 py-1 bg-red-700 text-white rounded font-bold hover:bg-red-800 cursor-pointer shadow-xs"
+                  onClick={() => runAiAssessment()}
+                  className="px-3 py-1.5 bg-red-700 text-white rounded font-bold hover:bg-red-800 cursor-pointer shadow-xs shrink-0"
                 >
                   Retry Analysis
                 </button>
               </div>
             )}
 
-            {/* DUPLICATE GRIEVANCE ALERT CARD — GOVERNMENT PORTAL STYLE */}
+            {/* DUPLICATE GRIEVANCE ALERT CARD */}
             {((aiValidationResult?.duplicateInfo?.isDuplicate) || duplicateBlockedInfo) && (
               <div className="bg-white border border-slate-300 border-l-4 border-l-amber-600 rounded-lg p-4 space-y-3 shadow-2xs">
                 <div className="flex items-start justify-between gap-3">
@@ -1438,7 +1785,7 @@ export default function ReportPage() {
                         Official Notice: Similar Grievance Already Registered in this Area
                       </h4>
                       <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                        An active grievance has already been filed and verified for this issue in this immediate vicinity. Duplicate reports for the same incident are blocked to prevent municipal backlog.
+                        An active grievance has already been filed for this issue in this immediate vicinity. Duplicate reports are blocked to prevent municipal backlog.
                       </p>
                     </div>
                   </div>
@@ -1449,20 +1796,20 @@ export default function ReportPage() {
 
                 <div className="bg-slate-50 p-3 rounded border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div>
-                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Existing Tracking ID</span>
+                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">{t('reportExtra.existingTrackingId')}</span>
                     <span className="font-mono font-bold text-xs text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-300 inline-block mt-1">
                       {aiValidationResult?.duplicateInfo?.masterComplaintNumber || duplicateBlockedInfo?.existingComplaintNumber}
                     </span>
                   </div>
                   <div>
-                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Current Status</span>
+                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">{t('reportExtra.currentStatusLabel')}</span>
                     <span className="font-bold text-xs uppercase text-emerald-800 block mt-1">
                       {aiValidationResult?.duplicateInfo?.masterComplaintStatus || duplicateBlockedInfo?.existingComplaintStatus || 'In Progress'}
                     </span>
                   </div>
                   <div>
-                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">Reported Defect</span>
-                    <span className="font-medium text-xs text-slate-800 block truncate mt-1" title={aiValidationResult?.duplicateInfo?.masterComplaintTitle || duplicateBlockedInfo?.existingComplaintTitle}>
+                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">{t('reportExtra.reportedDateLabel')}</span>
+                    <span className="font-medium text-xs text-slate-800 block truncate mt-1">
                       {aiValidationResult?.duplicateInfo?.masterComplaintTitle || duplicateBlockedInfo?.existingComplaintTitle || mainCategory}
                     </span>
                   </div>
@@ -1491,7 +1838,55 @@ export default function ReportPage() {
               </div>
             )}
 
-            {/* STATE 1 — PASSED — GOVERNMENT PORTAL STYLE */}
+            {/* THREE VALIDATION INDICATORS (Shown whenever validation has a result) */}
+            {aiStatus === 'ready' && aiValidationResult && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                {(() => {
+                  const catOk = aiValidationResult.categoryMatch ?? aiValidationResult.categoryValidation?.matches ?? false;
+                  const descOk = aiValidationResult.descriptionMatch ?? aiValidationResult.descriptionValidation?.valid ?? false;
+                  const imgOk = aiValidationResult.imageMatch ?? aiValidationResult.evidenceValidation?.relevant ?? false;
+                  const indicators = [
+                    {
+                      label: '1. Category Validation',
+                      ok: catOk,
+                      detail: aiValidationResult.categoryValidation?.reason || (catOk ? 'Selected category matches.' : 'Category mismatch detected.'),
+                    },
+                    {
+                      label: '2. Description Validation',
+                      ok: descOk,
+                      detail: aiValidationResult.descriptionValidation?.reason || (descOk ? 'Description matches issue.' : 'Description mismatch or insufficient detail.'),
+                    },
+                    {
+                      label: '3. Image Validation',
+                      ok: imgOk,
+                      detail: aiValidationResult.evidenceValidation?.reason || (imgOk ? 'Photo shows matching issue.' : 'Photo does not clearly match reported issue.'),
+                    },
+                  ];
+                  return indicators.map((ind) => (
+                    <div
+                      key={ind.label}
+                      className={`p-3 rounded-lg border flex items-start gap-2 ${
+                        ind.ok
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                          : 'bg-red-50/70 border-red-200 text-red-950'
+                      }`}
+                    >
+                      {ind.ok ? (
+                        <CheckCircle2 size={16} className="text-emerald-700 shrink-0 mt-0.5" />
+                      ) : (
+                        <XCircle size={16} className="text-red-700 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0">
+                        <span className="font-bold block">{ind.label}</span>
+                        <span className="text-[11px] opacity-90 block leading-snug mt-0.5">{ind.detail}</span>
+                      </div>
+                    </div>
+                  ));
+                })()}
+              </div>
+            )}
+
+            {/* STATE 1 — PASS (Zero unnecessary counter-questions) */}
             {aiStatus === 'ready' && aiValidationResult?.overallStatus === 'PASS' && !aiValidationResult?.duplicateInfo?.isDuplicate && !duplicateBlockedInfo && (
               <div className="bg-white border border-slate-300 border-l-4 border-l-emerald-600 rounded-lg p-4 space-y-3.5 shadow-2xs">
                 <div className="flex items-start justify-between gap-3">
@@ -1501,269 +1896,240 @@ export default function ReportPage() {
                     </div>
                     <div>
                       <h4 className="font-bold text-sm text-slate-900 leading-tight">
-                        Submission Integrity Verification — PASSED
+                        Multimodal Verification Passed — {aiValidationResult.overallDecision || 'VERIFIED'}
                       </h4>
-                      <p className="text-xs text-slate-600 mt-0.5">
-                        All 5 compliance and sensor verification gates have been satisfied. Authenticated for municipal filing.
+                      <p className="text-xs text-emerald-800 font-semibold mt-0.5">
+                        Your complaint details, GIS location, and photographic evidence are consistent. You can now submit your complaint.
                       </p>
+                      {aiValidationResult.provider && aiValidationResult.provider !== 'none' && (
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Verified by {aiValidationResult.provider === 'gemini' ? 'Google Gemini' : 'Groq AI'} ({aiValidationResult.model || 'multimodal'})
+                          {aiValidationResult.providerMetadata?.fallbackUsed ? ' (automatic failover)' : ''}
+                          {aiValidationResult.location?.wardName ? ` • GIS: ${aiValidationResult.location.wardName}` : ''}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <span className="px-2.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-semibold tracking-wide uppercase shrink-0">
-                    VALIDATED
+                    VERIFIED
                   </span>
-                </div>
-
-                {/* 5 Mandatory Checks Verified Grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs">
-                  <div className="bg-slate-50 p-2.5 rounded border border-slate-200 flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-emerald-700 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <span className="font-semibold text-slate-900 block text-xs">Description Valid</span>
-                      <span className="text-[10.5px] text-slate-600 block leading-tight">{aiValidationResult.descriptionValidation.reason}</span>
-                    </div>
-                  </div>
-
-                  <div className="bg-slate-50 p-2.5 rounded border border-slate-200 flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-emerald-700 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <span className="font-semibold text-slate-900 block text-xs">Category Match</span>
-                      <span className="text-[10.5px] text-slate-600 block leading-tight">{aiValidationResult.categoryValidation.reason}</span>
-                    </div>
-                  </div>
-
-                  <div className="bg-slate-50 p-2.5 rounded border border-slate-200 flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-emerald-700 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <span className="font-semibold text-slate-900 block text-xs">Evidence Relevance</span>
-                      <span className="text-[10.5px] text-slate-600 block leading-tight">
-                        {aiValidationResult.evidenceValidation.reason} ({Math.round((aiValidationResult.evidenceValidation.confidence || 0.89) * 100)}% match)
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="bg-slate-50 p-2.5 rounded border border-slate-200 flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-emerald-700 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <span className="font-semibold text-slate-900 block text-xs">Evidence Quality</span>
-                      <span className="text-[10.5px] text-slate-600 block leading-tight">
-                        Quality: {aiValidationResult.evidenceValidation.quality || 'Acceptable'} • Subject visible
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="bg-slate-50 p-2.5 rounded border border-slate-200 flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-emerald-700 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <span className="font-semibold text-slate-900 block text-xs">GPS Verified</span>
-                      <span className="text-[10.5px] text-slate-600 block leading-tight">
-                        Accuracy: ±{Math.round(aiValidationResult.locationValidation.accuracy || 15)}m • Authenticated lock
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="bg-slate-50 p-2.5 rounded border border-slate-200 flex items-start gap-2">
-                    <CheckCircle2 size={15} className="text-emerald-700 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <span className="font-semibold text-slate-900 block text-xs">Public Risk Assessed</span>
-                      <span className="text-[10.5px] text-slate-600 block leading-tight">
-                        Severity: {aiValidationResult.severityScore}/10 • Priority: {aiValidationResult.suggestedPriority}
-                      </span>
-                    </div>
-                  </div>
                 </div>
 
                 {/* Data-Driven Metrics */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs pt-1">
                   <div className="bg-slate-50 p-2.5 rounded border border-slate-200 text-center">
-                    <span className="text-slate-500 block text-[10.5px] font-semibold uppercase tracking-wider">Identified Defect</span>
-                    <strong className="text-slate-900 font-bold block truncate text-xs mt-0.5" title={aiValidationResult.identifiedProblem}>
-                      {aiValidationResult.identifiedProblem}
+                    <span className="text-slate-500 block text-[10.5px] font-semibold uppercase tracking-wider">{t('reportExtra.detectedIssue')}</span>
+                    <strong className="text-slate-900 font-bold block truncate text-xs mt-0.5" title={aiValidationResult.detectedIssue || aiValidationResult.identifiedProblem}>
+                      {aiValidationResult.detectedIssue || aiValidationResult.identifiedProblem}
                     </strong>
                   </div>
                   <div className="bg-slate-50 p-2.5 rounded border border-slate-200 text-center">
-                    <span className="text-slate-500 block text-[10.5px] font-semibold uppercase tracking-wider">Suggested Priority</span>
-                    <strong
-                      className={`font-bold text-xs uppercase block mt-0.5 ${
-                        aiValidationResult.suggestedPriority === 'CRITICAL'
-                          ? 'text-red-700'
-                          : aiValidationResult.suggestedPriority === 'HIGH'
-                          ? 'text-amber-800'
-                          : 'text-slate-800'
-                      }`}
-                    >
-                      {aiValidationResult.suggestedPriority}
+                    <span className="text-slate-500 block text-[10.5px] font-semibold uppercase tracking-wider">{t('reportExtra.recommendedCategory')}</span>
+                    <strong className="text-slate-900 font-bold text-xs uppercase block mt-0.5">
+                      {(aiValidationResult.recommended_category || aiValidationResult.category || '').replace(/_/g, ' ')}
                     </strong>
                   </div>
                   <div className="bg-slate-50 p-2.5 rounded border border-slate-200 text-center">
-                    <span className="text-slate-500 block text-[10.5px] font-semibold uppercase tracking-wider">Severity Score</span>
+                    <span className="text-slate-500 block text-[10.5px] font-semibold uppercase tracking-wider">{t('reportExtra.severityEstimate')}</span>
                     <strong className="text-slate-900 font-bold text-xs block mt-0.5">{aiValidationResult.severityScore} / 10</strong>
                   </div>
                   <div className="bg-slate-50 p-2.5 rounded border border-slate-200 text-center">
-                    <span className="text-slate-500 block text-[10.5px] font-semibold uppercase tracking-wider">Target Department</span>
+                    <span className="text-slate-500 block text-[10.5px] font-semibold uppercase tracking-wider">{t('reportExtra.targetDepartment')}</span>
                     <strong className="text-slate-900 font-bold block truncate text-xs uppercase mt-0.5">
-                      {aiValidationResult.targetDepartment}
+                      {(aiValidationResult.recommended_department || aiValidationResult.targetDepartment || '').replace(/_/g, ' ')}
                     </strong>
                   </div>
                 </div>
 
-                {/* Recommended Action */}
-                {aiValidationResult.recommendedAction && (
-                  <div className="bg-slate-50 p-2.5 rounded border border-slate-200 text-xs text-slate-800 flex items-start gap-2">
-                    <div className="p-1 rounded bg-blue-100 text-blue-900 shrink-0 mt-0.5">
-                      <Sparkles size={13} />
-                    </div>
-                    <div>
-                      <strong className="text-slate-900 font-semibold">Recommended Municipal Action: </strong>
-                      <span className="text-slate-700">{aiValidationResult.recommendedAction}</span>
-                    </div>
+                {(aiValidationResult.reasoning_summary || (aiValidationResult.evidence_observations?.length ?? 0) > 0) && (
+                  <div className="bg-slate-50 p-3 rounded border border-slate-200 text-xs space-y-1">
+                    {aiValidationResult.reasoning_summary && (
+                      <p className="text-slate-700 font-medium">{aiValidationResult.reasoning_summary}</p>
+                    )}
+                    {Array.isArray(aiValidationResult.visible_objects) && aiValidationResult.visible_objects.length > 0 && (
+                      <p className="text-[11px] text-slate-500">
+                        Observed in image: {aiValidationResult.visible_objects.join(', ')}
+                        {aiValidationResult.location_context && aiValidationResult.location_context !== 'unknown'
+                          ? ` • Context: ${aiValidationResult.location_context.replace(/_/g, ' ')}`
+                          : ''}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
-            {/* STATE 2 — NEEDS CORRECTION — GOVERNMENT PORTAL STYLE */}
-            {aiStatus === 'ready' && aiValidationResult?.overallStatus === 'NEEDS_CORRECTION' && (
+            {/* STATE 2 — REVIEW / CLARIFICATION NEEDED (Normal Object, Unclear Image, or Low Confidence) */}
+            {aiStatus === 'ready' && (aiValidationResult?.overallStatus === 'REVIEW' || aiValidationResult?.overallStatus === 'NEEDS_CORRECTION') && (
               <div className="bg-white border border-slate-300 border-l-4 border-l-amber-600 rounded-lg p-4 space-y-3 shadow-2xs">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5">
                     <div className="p-1.5 rounded bg-amber-100 text-amber-800 border border-amber-200 shrink-0 mt-0.5">
                       <AlertTriangle size={18} />
                     </div>
-                    <div>
+                    <div className="space-y-1">
                       <h4 className="font-bold text-sm text-slate-900 leading-tight">
-                        Administrative Compliance Review — Action Required
+                        {aiValidationResult.problem_type === 'normal_object' || aiValidationResult.problem_type === 'no_visible_issue'
+                          ? 'Additional Clarification Needed'
+                          : 'Evidence Verification Requires Attention — REVIEW'}
                       </h4>
-                      <p className="text-xs text-slate-600 mt-0.5">
-                        Please resolve the following required verification items before final submission can be accepted:
+                      {Array.isArray(aiValidationResult.visible_objects) && aiValidationResult.visible_objects.length > 0 && (
+                        <p className="text-[11px] text-slate-600">
+                          <strong>{t('reportExtra.identifiedInPhoto')}</strong> {aiValidationResult.visible_objects.join(', ')}
+                          {(aiValidationResult.problem_type === 'normal_object' || aiValidationResult.problem_type === 'no_visible_issue') &&
+                            ' (no visible defect confirmed yet)'}
+                        </p>
+                      )}
+                      <p className="text-xs text-amber-950 font-medium">
+                        {aiValidationResult.clarification_question || aiValidationResult.reason ||
+                          'Unable to confidently verify your evidence. Please upload a clearer photograph or explain the issue.'}
                       </p>
                     </div>
                   </div>
                   <span className="px-2.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-semibold tracking-wide uppercase shrink-0">
-                    Action Required
+                    {aiValidationResult.requires_clarification ? 'CLARIFY' : 'REVIEW'}
                   </span>
                 </div>
 
-                {/* Specific Correction Cards */}
-                <div className="space-y-2 pt-1">
-                  {!aiValidationResult.descriptionValidation.valid && (
-                    <div className="bg-slate-50 p-3 rounded border border-slate-200 border-l-2 border-l-red-600 flex items-center justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <div className="font-bold text-xs text-red-700 flex items-center gap-1.5">
-                          <AlertCircle size={14} />
-                          <span>Description Insufficient</span>
-                        </div>
-                        <p className="text-xs text-slate-700">{aiValidationResult.descriptionValidation.reason}</p>
-                        {aiValidationResult.descriptionValidation.suggestion && (
-                          <p className="text-[11px] text-slate-500 italic">
-                            Action: {aiValidationResult.descriptionValidation.suggestion}
-                          </p>
-                        )}
-                      </div>
+                {aiValidationResult.requires_clarification && clarificationAttempt < 2 && (
+                  <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 space-y-2">
+                    <label className="block text-[11px] font-bold text-slate-800">
+                      Explain the problem in more detail (or upload a clearer photo):
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={clarificationInput}
+                      onChange={(e) => setClarificationInput(e.target.value)}
+                      placeholder="e.g. The switchboard is sparking intermittently / water is leaking from the back pipe..."
+                      className="w-full p-2 text-xs bg-white border border-amber-300 rounded-md focus:outline-none focus:ring-2 focus:ring-amber-500 text-slate-900"
+                    />
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => setStep(4)}
-                        className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs shrink-0 cursor-pointer shadow-xs transition-colors"
+                        disabled={!clarificationInput.trim()}
+                        onClick={() => {
+                          const nextAttempt = clarificationAttempt + 1;
+                          const text = clarificationInput.trim();
+                          setClarificationAttempt(nextAttempt);
+                          setClarificationInput('');
+                          runAiAssessment(text, nextAttempt);
+                        }}
+                        className="px-3.5 py-1.5 rounded bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white font-semibold text-xs cursor-pointer"
                       >
-                        Fix Description
+                        Submit Clarification &amp; Re-Analyze
                       </button>
-                    </div>
-                  )}
-
-                  {!aiValidationResult.categoryValidation.matches && (
-                    <div className="bg-slate-50 p-3 rounded border border-slate-200 border-l-2 border-l-red-600 flex items-center justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <div className="font-bold text-xs text-red-700 flex items-center gap-1.5">
-                          <AlertCircle size={14} />
-                          <span>Category Mismatch</span>
-                        </div>
-                        <p className="text-xs text-slate-700">{aiValidationResult.categoryValidation.reason}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setStep(1)}
-                        className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs shrink-0 cursor-pointer shadow-xs transition-colors"
-                      >
-                        Go Back & Edit
-                      </button>
-                    </div>
-                  )}
-
-                  {(!aiValidationResult.evidenceValidation.relevant || aiValidationResult.evidenceValidation.quality === 'POOR') && (
-                    <div className="bg-slate-50 p-3 rounded border border-slate-200 border-l-2 border-l-red-600 flex items-center justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <div className="font-bold text-xs text-red-700 flex items-center gap-1.5">
-                          <AlertCircle size={14} />
-                          <span>Evidence Does Not Support Complaint</span>
-                        </div>
-                        <p className="text-xs text-slate-700">{aiValidationResult.evidenceValidation.reason}</p>
-                      </div>
                       <button
                         type="button"
                         onClick={() => setStep(2)}
-                        className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs shrink-0 cursor-pointer shadow-xs transition-colors"
+                        className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs cursor-pointer"
                       >
-                        Retake Evidence
+                        Upload Clearer Photo
                       </button>
                     </div>
-                  )}
+                  </div>
+                )}
 
-                  {!aiValidationResult.locationValidation.gpsVerified && (
-                    <div className="bg-slate-50 p-3 rounded border border-slate-200 border-l-2 border-l-red-600 flex items-center justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <div className="font-bold text-xs text-red-700 flex items-center gap-1.5">
-                          <AlertCircle size={14} />
-                          <span>GPS Verification Failed</span>
-                        </div>
-                        <p className="text-xs text-slate-700">
-                          {aiValidationResult.locationValidation.reason || 'Location could not be verified. Please capture the evidence again with GPS enabled.'}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setStep(2)}
-                        className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs shrink-0 cursor-pointer shadow-xs transition-colors"
-                      >
-                        Retake with GPS
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="pt-1 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
-                  <span>Note: Final submission is disabled until all required items pass validation.</span>
-                  <span className="font-mono text-slate-400">STATUS: REVISION_REQUIRED</span>
-                </div>
+                {(!aiValidationResult.requires_clarification || clarificationAttempt >= 2) && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setStep(2)}
+                      className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs cursor-pointer"
+                    >
+                      Upload Clearer Photo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => runAiAssessment()}
+                      className="px-3.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs cursor-pointer"
+                    >
+                      Retry Validation
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* STATE 3 — REJECTED — GOVERNMENT PORTAL STYLE */}
-            {aiStatus === 'ready' && aiValidationResult?.overallStatus === 'REJECTED' && (
+            {/* STATE 3 — REJECT (Targeted Failed Factors & Counter-Questions — BLOCKS SUBMISSION) */}
+            {aiStatus === 'ready' && (aiValidationResult?.overallStatus === 'REJECT' || aiValidationResult?.overallStatus === 'REJECTED') && (
               <div className="bg-white border border-slate-300 border-l-4 border-l-red-600 rounded-lg p-4 space-y-3 shadow-2xs">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5">
                     <div className="p-1.5 rounded bg-red-100 text-red-800 border border-red-200 shrink-0 mt-0.5">
                       <XCircle size={18} />
                     </div>
-                    <div>
+                    <div className="space-y-1.5">
                       <h4 className="font-bold text-sm text-slate-900">
-                        Filing Inadmissible — Evidence Inconsistency Detected
+                        Verification Requires Correction — {aiValidationResult.overallDecision || 'NEEDS_CORRECTION'}
                       </h4>
-                      <p className="text-xs text-slate-600 mt-0.5">
-                        Your evidence does not appear to represent the selected civic issue.
-                      </p>
+                      {Array.isArray(aiValidationResult.questions) && aiValidationResult.questions.length > 0 ? (
+                        <ul className="space-y-1 text-xs text-red-800 font-medium list-disc pl-4">
+                          {aiValidationResult.questions.map((q) => (
+                            <li key={q.id}>{q.question}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-xs text-red-800 font-medium">
+                          {aiValidationResult.reason ||
+                            'Your selected category, description, and uploaded photograph do not describe the same civic issue. Please update the mismatched step before submitting.'}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <span className="px-2.5 py-0.5 rounded bg-red-100 text-red-900 border border-red-300 text-[11px] font-semibold tracking-wide uppercase shrink-0">
-                    Rejected
+                    {aiValidationResult.overallDecision || 'REJECT'}
                   </span>
                 </div>
-                <div className="pt-1">
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {!(aiValidationResult.categoryMatch ?? true) && (
+                    <button
+                      type="button"
+                      onClick={() => setStep(1)}
+                      className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs cursor-pointer"
+                    >
+                      Fix Category
+                    </button>
+                  )}
+                  {!(aiValidationResult.imageMatch ?? true) && (
+                    <button
+                      type="button"
+                      onClick={() => setStep(2)}
+                      className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs cursor-pointer"
+                    >
+                      Replace Photo
+                    </button>
+                  )}
+                  {aiValidationResult.location && aiValidationResult.location.status !== 'PASS' && (
+                    <button
+                      type="button"
+                      onClick={() => setStep(3)}
+                      className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs cursor-pointer"
+                    >
+                      Verify Location
+                    </button>
+                  )}
+                  {!(aiValidationResult.descriptionMatch ?? true) && (
+                    <button
+                      type="button"
+                      onClick={() => setStep(4)}
+                      className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs cursor-pointer"
+                    >
+                      Fix Description / Title
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setStep(1)}
-                    className="px-3.5 py-1.5 rounded bg-[#0F2942] hover:bg-[#1E3A8A] text-white font-semibold text-xs cursor-pointer shadow-xs transition-colors"
+                    className="px-3.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs cursor-pointer"
                   >
                     Go Back & Correct
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => runAiAssessment()}
+                    className="px-3.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs cursor-pointer"
+                  >
+                    Retry Validation
                   </button>
                 </div>
               </div>
@@ -1773,7 +2139,7 @@ export default function ReportPage() {
           {/* COMPLETE REVIEW DATA SECTION */}
           <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs space-y-3">
             <div className="flex justify-between border-b border-slate-200 pb-2">
-              <span className="text-slate-500 font-medium">Selected Category:</span>
+              <span className="text-slate-500 font-medium">{t('reportExtra.selectedCategoryLabel')}</span>
               <strong className="text-slate-900 text-right">
                 {mainCategory || (category ? t(`categories.${category}`) : 'Not specified')}
                 {subcategory && subcategory !== 'Other' ? ` — ${subcategory}` : ''}
@@ -1783,7 +2149,7 @@ export default function ReportPage() {
             </div>
 
             <div className="flex justify-between border-b border-slate-200 pb-2">
-              <span className="text-slate-500 font-medium">Location:</span>
+              <span className="text-slate-500 font-medium">{t('reportExtra.locationLabel')}</span>
               <div className="text-right">
                 <span className="font-semibold text-slate-800 block truncate max-w-sm">
                   {address || 'Captured Location'}
@@ -1797,7 +2163,7 @@ export default function ReportPage() {
             </div>
 
             <div className="space-y-1 border-b border-slate-200 pb-2">
-              <span className="text-slate-500 font-medium block">Detailed Description:</span>
+              <span className="text-slate-500 font-medium block">{t('reportExtra.detailedDescriptionLabel')}</span>
               <p className="text-slate-900 bg-white p-2.5 rounded-lg border border-slate-200 leading-relaxed">
                 {description || voiceTranscript || 'No description provided'}
               </p>
@@ -1806,7 +2172,7 @@ export default function ReportPage() {
             {problemImpact.length > 0 && (
               <div className="border-b border-slate-200 pb-2 space-y-1.5">
                 <div className="flex justify-between items-center">
-                  <span className="text-slate-500 font-medium">Problem Impact:</span>
+                  <span className="text-slate-500 font-medium">{t('reportExtra.problemImpact')}:</span>
                   <div className="flex flex-wrap gap-1 justify-end max-w-xs">
                     {problemImpact.map((imp) => (
                       <span
@@ -1820,7 +2186,7 @@ export default function ReportPage() {
                 </div>
                 {problemSince && (
                   <div className="flex justify-between items-center text-xs">
-                    <span className="text-slate-500 font-medium">Problem Since:</span>
+                    <span className="text-slate-500 font-medium">{t('reportExtra.problemSince')}:</span>
                     <strong className="text-slate-900">{problemSince}</strong>
                   </div>
                 )}
@@ -2035,20 +2401,20 @@ export default function ReportPage() {
                 <CopyCheck size={15} />
                 <span>Duplicate Report — Submission Blocked</span>
               </>
-            ) : aiValidationResult?.overallStatus === 'NEEDS_CORRECTION' ? (
+            ) : (aiValidationResult?.overallStatus === 'REVIEW' || aiValidationResult?.overallStatus === 'NEEDS_CORRECTION') ? (
               <>
                 <AlertTriangle size={15} />
-                <span>Resolve Issues to Submit</span>
+                <span>{t('reportExtra.clearerEvidenceRequired')}</span>
               </>
-            ) : aiValidationResult?.overallStatus === 'REJECTED' ? (
+            ) : (aiValidationResult?.overallStatus === 'REJECT' || aiValidationResult?.overallStatus === 'REJECTED') ? (
               <>
                 <ShieldAlert size={15} />
-                <span>Cannot Be Submitted</span>
+                <span>{t('reportExtra.cannotBeSubmitted')}</span>
               </>
             ) : aiStatus === 'ready' && aiValidationResult?.overallStatus === 'PASS' ? (
               <>
                 <Send size={15} />
-                <span>Submit Civic Grievance</span>
+                <span>{t('reportExtra.submitCivicGrievance')}</span>
               </>
             ) : (
               <>

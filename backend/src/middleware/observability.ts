@@ -31,12 +31,17 @@ class MetricsRegistry {
   private latencySamples: number[] = [];
   private maxSamples = 1000;
 
-  // External dependency metrics
-  private geminiCalls = 0;
-  private geminiSuccess = 0;
-  private geminiErrors = 0;
-  private geminiTimeouts = 0;
-  private geminiTotalDurationMs = 0;
+  // External dependency metrics (Groq AI)
+  private aiCalls = 0;
+  private aiSuccess = 0;
+  private aiErrors = 0;
+  private aiTimeouts = 0;
+  private aiTotalDurationMs = 0;
+  private aiCacheHits = 0;
+  private aiDeduplicated = 0;
+  private aiFallbacks = 0;
+  private aiActiveInFlight = 0;
+  private aiQueued = 0;
 
   // Upload metrics
   private uploadAttempts = 0;
@@ -63,15 +68,32 @@ class MetricsRegistry {
     }
   }
 
-  public recordGeminiCall(durationMs: number, success: boolean, isTimeout = false) {
-    this.geminiCalls++;
-    this.geminiTotalDurationMs += durationMs;
+  public recordAiCall(durationMs: number, success: boolean, isTimeout = false) {
+    this.aiCalls++;
+    this.aiTotalDurationMs += durationMs;
     if (success) {
-      this.geminiSuccess++;
+      this.aiSuccess++;
     } else {
-      this.geminiErrors++;
-      if (isTimeout) this.geminiTimeouts++;
+      this.aiErrors++;
+      if (isTimeout) this.aiTimeouts++;
     }
+  }
+
+  public recordAiCacheHit() {
+    this.aiCacheHits++;
+  }
+
+  public recordAiDeduplicated() {
+    this.aiDeduplicated++;
+  }
+
+  public recordAiFallback() {
+    this.aiFallbacks++;
+  }
+
+  public setAiConcurrencyState(activeInFlight: number, queued: number) {
+    this.aiActiveInFlight = activeInFlight;
+    this.aiQueued = queued;
   }
 
   public recordUpload(success: boolean) {
@@ -148,14 +170,19 @@ class MetricsRegistry {
             ? 'CONNECTING'
             : 'DISCONNECTED',
       },
-      geminiAi: {
-        totalCalls: this.geminiCalls,
-        successful: this.geminiSuccess,
-        errors: this.geminiErrors,
-        timeouts: this.geminiTimeouts,
+      groqAi: {
+        totalCalls: this.aiCalls,
+        successful: this.aiSuccess,
+        errors: this.aiErrors,
+        timeouts: this.aiTimeouts,
+        cacheHits: this.aiCacheHits,
+        deduplicated: this.aiDeduplicated,
+        fallbacks: this.aiFallbacks,
+        activeInFlight: this.aiActiveInFlight,
+        queued: this.aiQueued,
         avgLatencyMs:
-          this.geminiCalls > 0
-            ? Math.round((this.geminiTotalDurationMs / this.geminiCalls) * 100) / 100
+          this.aiCalls > 0
+            ? Math.round((this.aiTotalDurationMs / this.aiCalls) * 100) / 100
             : 0,
       },
       uploads: {

@@ -4,6 +4,8 @@ import { User, IUser } from '../models/User';
 import { Department } from '../models/Department';
 import { Ward } from '../models/Ward';
 import { AuditLog } from '../models/AuditLog';
+import { invalidateUserCache } from '../middleware/auth';
+import { enrichDocsWithRefs, getReferenceData } from '../utils/refCache';
 
 // Baseline Official Field Workers
 const BASELINE_FIELD_WORKERS = [
@@ -230,176 +232,237 @@ const BASELINE_MUNICIPALITY_ADMINS = [
 ];
 
 let isBaselineSeeded = false;
+let baselineInitPromise: Promise<void> | null = null;
 
-async function ensureBaselineCredentials() {
+async function ensureBaselineCredentials(): Promise<void> {
   if (isBaselineSeeded) return;
-  try {
-    const [deptList, wardList] = await Promise.all([
-      Department.find({}),
-      Ward.find({}),
-    ]);
-    const deptMap = new Map(deptList.map((d) => [d.slug, d._id]));
-    const wardMap = new Map(wardList.map((w) => [w.wardNumber, w._id]));
+  if (baselineInitPromise) return baselineInitPromise;
 
-    // 1. Ensure Baseline Field Workers
-    for (const fw of BASELINE_FIELD_WORKERS) {
-      const deptId = deptMap.get(fw.deptSlug);
-      const wardId = wardMap.get(fw.wardNumber);
+  baselineInitPromise = (async () => {
+    try {
+      const allWorkers = BASELINE_FIELD_WORKERS.map((fw) => ({
+        kind: 'worker' as const,
+        data: fw,
+      }));
+      const allAdmins = BASELINE_MUNICIPALITY_ADMINS.map((ma) => ({
+        kind: 'admin' as const,
+        data: ma,
+      }));
+      const allBaseline = [...allWorkers, ...allAdmins];
+      const allEmails = allBaseline.map((item) => item.data.email);
 
-      let user = await User.findOne({ email: fw.email });
-      if (!user) {
-        await User.create({
-          name: fw.name,
-          email: fw.email,
-          username: fw.username,
-          password: fw.password,
-          phone: fw.phone,
-          role: fw.role,
-          adminId: fw.adminId,
-          badgeNumber: fw.badgeNumber,
-          designation: fw.designation,
-          organizationName: fw.deptName,
-          institutionName: fw.deptName,
-          departmentId: deptId,
-          wardId: wardId,
-          isActive: true,
-        });
-      } else {
-        let changed = false;
-        if (!user.adminId) { user.adminId = fw.adminId; changed = true; }
-        if (!user.badgeNumber) { user.badgeNumber = fw.badgeNumber; changed = true; }
-        if (!user.username) { user.username = fw.username; changed = true; }
-        if (!user.designation) { user.designation = fw.designation; changed = true; }
-        if (!user.organizationName) { user.organizationName = fw.deptName; changed = true; }
-        if (!user.departmentId && deptId) { user.departmentId = deptId; changed = true; }
-        if (!user.wardId && wardId) { user.wardId = wardId; changed = true; }
-        if (changed) await user.save();
-      }
-    }
-
-    // 2. Ensure Baseline Municipality Admins
-    for (const ma of BASELINE_MUNICIPALITY_ADMINS) {
-      const deptId = deptMap.get(ma.deptSlug);
-
-      let user = await User.findOne({ email: ma.email });
-      if (!user) {
-        await User.create({
-          name: ma.name,
-          email: ma.email,
-          username: ma.username,
-          password: ma.password,
-          phone: ma.phone,
-          role: ma.role,
-          adminId: ma.adminId,
-          designation: ma.designation,
-          organizationName: ma.orgName,
-          institutionName: ma.orgName,
-          departmentId: deptId,
-          isActive: true,
-        });
-      } else {
-        let changed = false;
-        if (!user.adminId) { user.adminId = ma.adminId; changed = true; }
-        if (!user.username) { user.username = ma.username; changed = true; }
-        if (!user.designation) { user.designation = ma.designation; changed = true; }
-        if (!user.organizationName) { user.organizationName = ma.orgName; changed = true; }
-        if (!user.departmentId && deptId) { user.departmentId = deptId; changed = true; }
-        if (changed) await user.save();
-      }
-    }
-
-    // 3. Ensure Baseline Civic Audit Logs
-    const auditCount = await AuditLog.countDocuments({
-      action: {
-        $in: [
-          'FIELD_WORKER_CREDENTIAL_ISSUED',
-          'MUNICIPAL_ADMIN_CREDENTIAL_ISSUED',
-          'CREDENTIAL_UPDATED',
-          'CREDENTIAL_RESET',
-          'ADMIN_ACTIVATED',
-          'ADMIN_DEACTIVATED',
-        ],
-      },
-    });
-
-    if (auditCount < 4) {
-      await AuditLog.insertMany([
-        {
-          actorRole: 'super_admin',
-          actorName: 'Municipal Commissioner (Super Admin)',
-          action: 'FIELD_WORKER_CREDENTIAL_ISSUED',
-          entityType: 'User',
-          details: {
-            adminId: 'PWD-FO-101',
-            adminName: 'Rajesh Patel',
-            organization: 'Public Works Department (PWD)',
-            performedBy: 'Municipal Commissioner (Super Admin)',
+      const [refs, existingUsers, auditCount] = await Promise.all([
+        getReferenceData(),
+        User.find({ email: { $in: allEmails } })
+          .select('email adminId badgeNumber username designation organizationName departmentId wardId')
+          .lean(),
+        AuditLog.countDocuments({
+          action: {
+            $in: [
+              'FIELD_WORKER_CREDENTIAL_ISSUED',
+              'MUNICIPAL_ADMIN_CREDENTIAL_ISSUED',
+              'CREDENTIAL_UPDATED',
+              'CREDENTIAL_RESET',
+              'ADMIN_ACTIVATED',
+              'ADMIN_DEACTIVATED',
+            ],
           },
-          createdAt: new Date(Date.now() - 3600 * 1000 * 2),
-        },
-        {
-          actorRole: 'super_admin',
-          actorName: 'Municipal Commissioner (Super Admin)',
-          action: 'MUNICIPAL_ADMIN_CREDENTIAL_ISSUED',
-          entityType: 'User',
-          details: {
-            adminId: 'MUN-ADMIN-001',
-            adminName: 'Chief Control Room Admin',
-            organization: 'Ahmedabad Municipal Corporation (Apex HQ)',
-            performedBy: 'Municipal Commissioner (Super Admin)',
-          },
-          createdAt: new Date(Date.now() - 3600 * 1000 * 5),
-        },
-        {
-          actorRole: 'super_admin',
-          actorName: 'Municipal Commissioner (Super Admin)',
-          action: 'FIELD_WORKER_CREDENTIAL_ISSUED',
-          entityType: 'User',
-          details: {
-            adminId: 'SWM-FO-204',
-            adminName: 'Priya Sharma',
-            organization: 'Solid Waste Management & Sanitation',
-            performedBy: 'Municipal Commissioner (Super Admin)',
-          },
-          createdAt: new Date(Date.now() - 3600 * 1000 * 10),
-        },
-        {
-          actorRole: 'super_admin',
-          actorName: 'Municipal Commissioner (Super Admin)',
-          action: 'CREDENTIAL_UPDATED',
-          entityType: 'User',
-          details: {
-            adminId: 'WTR-HQ-004',
-            adminName: 'Superintending Engineer (Water Supply)',
-            organization: 'Urban Water Supply & Drainage Board',
-            performedBy: 'State Apex Cyber Desk',
-          },
-          createdAt: new Date(Date.now() - 3600 * 1000 * 18),
-        },
+        }),
       ]);
-    }
 
-    isBaselineSeeded = true;
-  } catch (err: any) {
-    console.warn('Baseline credential check warning:', err.message);
-  }
+      const deptMap = new Map(refs.departments.map((d: any) => [d.slug, d._id]));
+      const wardMap = new Map(refs.wards.map((w: any) => [w.wardNumber, w._id]));
+      const existingByEmail = new Map(existingUsers.map((u: any) => [u.email, u]));
+
+      const dbOps: Promise<any>[] = [];
+
+      for (const item of allBaseline) {
+        if (item.kind === 'worker') {
+          const fw = item.data;
+          const deptId = deptMap.get(fw.deptSlug);
+          const wardId = wardMap.get(fw.wardNumber);
+          const existing = existingByEmail.get(fw.email);
+
+          if (!existing) {
+            dbOps.push(
+              User.create({
+                name: fw.name,
+                email: fw.email,
+                username: fw.username,
+                password: fw.password,
+                phone: fw.phone,
+                role: fw.role,
+                adminId: fw.adminId,
+                badgeNumber: fw.badgeNumber,
+                designation: fw.designation,
+                organizationName: fw.deptName,
+                institutionName: fw.deptName,
+                departmentId: deptId,
+                wardId: wardId,
+                isActive: true,
+              }).catch((err: any) => {
+                if (err?.code !== 11000) throw err;
+              })
+            );
+          } else {
+            const updates: Record<string, any> = {};
+            if (!existing.adminId) updates.adminId = fw.adminId;
+            if (!existing.badgeNumber) updates.badgeNumber = fw.badgeNumber;
+            if (!existing.username) updates.username = fw.username;
+            if (!existing.designation) updates.designation = fw.designation;
+            if (!existing.organizationName) updates.organizationName = fw.deptName;
+            if (!existing.departmentId && deptId) updates.departmentId = deptId;
+            if (!existing.wardId && wardId) updates.wardId = wardId;
+            if (Object.keys(updates).length > 0) {
+              dbOps.push(User.updateOne({ _id: existing._id }, { $set: updates }));
+            }
+          }
+        } else {
+          const ma = item.data;
+          const deptId = deptMap.get(ma.deptSlug);
+          const existing = existingByEmail.get(ma.email);
+
+          if (!existing) {
+            dbOps.push(
+              User.create({
+                name: ma.name,
+                email: ma.email,
+                username: ma.username,
+                password: ma.password,
+                phone: ma.phone,
+                role: ma.role,
+                adminId: ma.adminId,
+                designation: ma.designation,
+                organizationName: ma.orgName,
+                institutionName: ma.orgName,
+                departmentId: deptId,
+                isActive: true,
+              }).catch((err: any) => {
+                if (err?.code !== 11000) throw err;
+              })
+            );
+          } else {
+            const updates: Record<string, any> = {};
+            if (!existing.adminId) updates.adminId = ma.adminId;
+            if (!existing.username) updates.username = ma.username;
+            if (!existing.designation) updates.designation = ma.designation;
+            if (!existing.organizationName) updates.organizationName = ma.orgName;
+            if (!existing.departmentId && deptId) updates.departmentId = deptId;
+            if (Object.keys(updates).length > 0) {
+              dbOps.push(User.updateOne({ _id: existing._id }, { $set: updates }));
+            }
+          }
+        }
+      }
+
+      if (auditCount < 4) {
+        dbOps.push(
+          AuditLog.insertMany([
+            {
+              actorRole: 'super_admin',
+              actorName: 'Municipal Commissioner (Super Admin)',
+              action: 'FIELD_WORKER_CREDENTIAL_ISSUED',
+              entityType: 'User',
+              details: {
+                adminId: 'PWD-FO-101',
+                adminName: 'Rajesh Patel',
+                organization: 'Public Works Department (PWD)',
+                performedBy: 'Municipal Commissioner (Super Admin)',
+              },
+              createdAt: new Date(Date.now() - 3600 * 1000 * 2),
+            },
+            {
+              actorRole: 'super_admin',
+              actorName: 'Municipal Commissioner (Super Admin)',
+              action: 'MUNICIPAL_ADMIN_CREDENTIAL_ISSUED',
+              entityType: 'User',
+              details: {
+                adminId: 'MUN-ADMIN-001',
+                adminName: 'Chief Control Room Admin',
+                organization: 'Ahmedabad Municipal Corporation (Apex HQ)',
+                performedBy: 'Municipal Commissioner (Super Admin)',
+              },
+              createdAt: new Date(Date.now() - 3600 * 1000 * 5),
+            },
+            {
+              actorRole: 'super_admin',
+              actorName: 'Municipal Commissioner (Super Admin)',
+              action: 'FIELD_WORKER_CREDENTIAL_ISSUED',
+              entityType: 'User',
+              details: {
+                adminId: 'SWM-FO-204',
+                adminName: 'Priya Sharma',
+                organization: 'Solid Waste Management & Sanitation',
+                performedBy: 'Municipal Commissioner (Super Admin)',
+              },
+              createdAt: new Date(Date.now() - 3600 * 1000 * 10),
+            },
+            {
+              actorRole: 'super_admin',
+              actorName: 'Municipal Commissioner (Super Admin)',
+              action: 'CREDENTIAL_UPDATED',
+              entityType: 'User',
+              details: {
+                adminId: 'WTR-HQ-004',
+                adminName: 'Superintending Engineer (Water Supply)',
+                organization: 'Urban Water Supply & Drainage Board',
+                performedBy: 'State Apex Cyber Desk',
+              },
+              createdAt: new Date(Date.now() - 3600 * 1000 * 18),
+            },
+          ])
+        );
+      }
+
+      if (dbOps.length > 0) {
+        await Promise.all(dbOps);
+      }
+
+      isBaselineSeeded = true;
+    } catch (err: any) {
+      console.warn('Baseline credential check warning:', err.message);
+    } finally {
+      baselineInitPromise = null;
+    }
+  })();
+
+  return baselineInitPromise;
 }
 
 export async function getCredentialSummary(req: Request, res: Response) {
   try {
     await ensureBaselineCredentials();
 
-    const [
-      totalFieldWorkersCount,
-      activeFieldWorkersCount,
-      totalMunicipalAdminsCount,
-      activeMunicipalAdminsCount,
-    ] = await Promise.all([
-      User.countDocuments({ role: { $in: ['field_officer', 'field_worker'] } }),
-      User.countDocuments({ role: { $in: ['field_officer', 'field_worker'] }, isActive: true }),
-      User.countDocuments({ role: { $in: ['municipal_admin', 'department_officer'] } }),
-      User.countDocuments({ role: { $in: ['municipal_admin', 'department_officer'] }, isActive: true }),
+    const roleCounts = await User.aggregate([
+      {
+        $match: {
+          role: { $in: ['field_officer', 'field_worker', 'municipal_admin', 'department_officer'] },
+        },
+      },
+      {
+        $group: {
+          _id: { role: '$role', isActive: '$isActive' },
+          count: { $sum: 1 },
+        },
+      },
     ]);
+
+    let totalFieldWorkersCount = 0;
+    let activeFieldWorkersCount = 0;
+    let totalMunicipalAdminsCount = 0;
+    let activeMunicipalAdminsCount = 0;
+
+    for (const row of roleCounts) {
+      const role = row._id?.role;
+      const isActive = row._id?.isActive === true;
+      if (role === 'field_officer' || role === 'field_worker') {
+        totalFieldWorkersCount += row.count;
+        if (isActive) activeFieldWorkersCount += row.count;
+      } else {
+        totalMunicipalAdminsCount += row.count;
+        if (isActive) activeMunicipalAdminsCount += row.count;
+      }
+    }
 
     const totalFieldWorkers = Math.max(totalFieldWorkersCount, 8);
     const activeFieldWorkers = Math.max(activeFieldWorkersCount, 7);
@@ -457,11 +520,15 @@ export async function getCredentials(req: Request, res: Response) {
       query.isActive = false;
     }
 
-    const users = await User.find(query)
-      .populate('departmentId', 'name code slug')
-      .populate('wardId', 'name wardNumber zone')
-      .populate('createdBy', 'name email')
-      .sort({ createdAt: -1 });
+    const rawUsers = await User.find(query)
+      .select('-password')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const users = await enrichDocsWithRefs(rawUsers, {
+      preloadedUsers: rawUsers,
+      userFields: ['createdBy'],
+    });
 
     const searchLower = typeof search === 'string' ? search.trim().toLowerCase() : '';
 
@@ -736,6 +803,7 @@ export async function updateAdminCredential(req: Request, res: Response) {
     }
 
     await user.save();
+    invalidateUserCache(user._id.toString());
 
     await AuditLog.create({
       actorId: req.user?._id,
@@ -794,6 +862,7 @@ export async function toggleAdminStatus(req: Request, res: Response) {
 
     user.isActive = typeof isActive === 'boolean' ? isActive : !user.isActive;
     await user.save();
+    invalidateUserCache(user._id.toString());
 
     const action = user.isActive ? 'ADMIN_ACTIVATED' : 'ADMIN_DEACTIVATED';
     await AuditLog.create({
@@ -850,6 +919,7 @@ export async function resetAdminCredentials(req: Request, res: Response) {
     const tempPassword = `CivicReset@${Math.floor(1000 + Math.random() * 9000)}`;
     user.password = tempPassword;
     await user.save();
+    invalidateUserCache(user._id.toString());
 
     await AuditLog.create({
       actorId: req.user?._id,
@@ -904,7 +974,8 @@ export async function getCredentialAuditLogs(req: Request, res: Response) {
       },
     })
       .sort({ createdAt: -1 })
-      .limit(50);
+      .limit(50)
+      .lean();
 
     const formatted = logs.map((l) => ({
       id: l._id.toString(),

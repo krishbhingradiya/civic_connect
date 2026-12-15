@@ -12,9 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 import { generateMunicipalityPdfReport, MunicipalityReportData } from '../../utils/municipalityReportPdfGenerator';
 
 export default function MunicipalityReportsPage() {
+  const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reports, setReports] = useState<any[]>([]);
@@ -83,7 +85,7 @@ export default function MunicipalityReportsPage() {
       const doc = generateMunicipalityPdfReport(reportData);
       doc.save(`${report.reportId}_Anand_Municipality_Official.pdf`);
     } catch (err: any) {
-      alert(`Failed to generate PDF: ${err.message}`);
+      toast.error(`Failed to generate PDF: ${err.message}`);
     } finally {
       setDownloadingId(null);
     }

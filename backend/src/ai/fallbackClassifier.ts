@@ -156,16 +156,17 @@ export function checkIsGibberish(rawText: string): { isGibberish: boolean; reaso
     }
   }
 
-  // 3. Excessive consecutive consonants (5 or more consonants in a row, e.g. "gfgdf", "fgfdff")
-  if (/[bcdfghjklmnpqrstvwxz]{5,}/i.test(lettersOnly)) {
+  // 3. Excessive consecutive consonants within an individual word (6+ consonants in a single word, e.g. "gdgfgfdff")
+  // Note: Never test across word boundaries (spaces stripped) because phrases like "and stray" create false positives.
+  if (words.some((w) => /[bcdfghjklmnpqrstvwxz]{6,}/i.test(w))) {
     return {
       isGibberish: true,
       reason: 'Description contains unreadable consonant sequences.',
     };
   }
 
-  // 4. Repeated character clusters: e.g. "gfgfgf", "asdasd", "abcabc"
-  if (/(.{2,3})\1{2,}/i.test(lettersOnly)) {
+  // 4. Repeated character clusters within a word or text: e.g. "gfgfgf", "asdasd", "abcabc"
+  if (words.some((w) => /(.{2,3})\1{2,}/i.test(w))) {
     return {
       isGibberish: true,
       reason: 'Description contains repetitive character sequences.',
@@ -298,9 +299,10 @@ export function fallbackClassify(
       action: 'Describe what is happening and where it is happening.',
     });
   } else {
-    // Check if the description contains any recognized civic or problem words
+    // Check if the description contains any recognized civic or problem words (allow Gujarati/Hindi script descriptions >= 15 chars)
+    const isIndicScript = /[\u0A80-\u0AFF\u0900-\u097F]/.test(fullText);
     const hasCivicTerm = CIVIC_KEYWORDS.some((kw) => text.includes(kw));
-    if (!hasCivicTerm && text.length < 40) {
+    if (!hasCivicTerm && !isIndicScript && text.length < 40) {
       isDescriptionValid = false;
       descriptionReason = 'Description does not appear to describe a public or municipal grievance.';
       descriptionSuggestion = 'Explain the specific municipal issue, defect, or hazard you are reporting.';
@@ -506,6 +508,155 @@ export function fallbackClassify(
       : '❌ Submission Cannot Be Submitted';
 
   return {
+    provider: 'none',
+    model: 'deterministic-rules',
+    providerMetadata: {
+      provider: 'none',
+      model: 'deterministic-rules',
+      primaryProvider: 'fallback',
+      fallbackUsed: true,
+      errors: [],
+      retryCount: 0,
+      timestamp: new Date().toISOString(),
+    },
+    image: {
+      status: isEvidenceRelevant ? 'PASS' : 'FAIL',
+      category: resolvedDomain.category,
+      subcategory: identifiedProblem,
+      visibleIssue: identifiedProblem,
+      visibleDamage: isEvidenceRelevant ? identifiedProblem : null,
+      civicRelevance: isEvidenceRelevant,
+      clarity: evidenceQuality === 'POOR' ? 'BLURRY' : 'CLEAR',
+      quality: evidenceQuality,
+      isUnrelated: false,
+      isDuplicate: false,
+      multipleIssuesDetected: false,
+      detectedIssues: [identifiedProblem],
+      supportsDescription: isEvidenceRelevant,
+      contradictsDescription: false,
+      confidence: evidenceConfidence,
+      evidence: [evidenceReason],
+      reason: evidenceReason,
+    },
+    description: {
+      status: isDescriptionValid ? 'PASS' : 'FAIL',
+      originalDescription: fullText,
+      language: /[\u0A80-\u0AFF]/.test(fullText) ? 'gu' : /[\u0900-\u097F]/.test(fullText) ? 'hi' : 'en',
+      actualIssue: identifiedProblem,
+      category: resolvedDomain.category,
+      subcategory: identifiedProblem,
+      severity: calculatedPriority,
+      locationReferences: rawInput?.address ? [rawInput.address] : [],
+      contradictions: [],
+      isIrrelevant: !isDescriptionValid,
+      isGibberishOrSpam: gibberishCheck.isGibberish,
+      missingInformation: isDescriptionValid ? [] : ['Clear description of issue and location'],
+      confidence: categoryConfidence,
+      evidence: [descriptionReason],
+      reason: descriptionReason,
+      suggestion: descriptionSuggestion,
+    },
+    title: {
+      status: 'PASS',
+      providedTitle: rawInput?.title || '',
+      wasProvided: Boolean(rawInput?.title),
+      describesProblem: true,
+      matchesDescription: true,
+      matchesPhoto: true,
+      predictedCategory: resolvedDomain.category,
+      isMisleadingOrVague: false,
+      confidence: 0.8,
+      reason: 'Title check pending AI vision confirmation.',
+    },
+    categoryMatchAssessment: {
+      status: isCategoryMatch ? 'PASS' : 'FAIL',
+      selectedCategory: selectedCatLower || 'other',
+      selectedSubcategory: rawInput?.subcategory,
+      imagePredictedCategory: resolvedDomain.category,
+      descriptionPredictedCategory: resolvedDomain.category,
+      mismatches: isCategoryMatch ? [] : [categoryReason],
+      confidence: categoryConfidence,
+      reason: categoryReason,
+    },
+    location: {
+      status: isGpsVerified ? 'PASS' : 'FAIL',
+      source: 'GIS',
+      latitude: lat,
+      longitude: lng,
+      gpsValid: isGpsVerified,
+      gpsAccuracyMeters: Math.round(accuracy * 10) / 10,
+      accuracyAcceptable: true,
+      pointInPolygon: isGpsVerified,
+      wardMatched: isGpsVerified,
+      boundaryAmbiguous: false,
+      textualLocationReferences: [],
+      locationContradiction: false,
+      reason: gpsReason || 'GPS coordinates verified.',
+    },
+    authenticity: {
+      status: 'INCONCLUSIVE',
+      authenticityAssessment: 'inconclusive',
+      indicators: [],
+      metadataAvailability: 'unavailable',
+      confidence: 0.5,
+      limitations: ['Rule-based classifier cannot perform visual authenticity analysis.'],
+      provenanceVerified: false,
+      hasEditingSoftware: false,
+    },
+    severityAssessment: {
+      level: calculatedPriority,
+      score: calculatedSeverity,
+      supportingEvidence: hazards,
+      safetyHazard: calculatedPriority === 'CRITICAL' || calculatedPriority === 'HIGH',
+      publicSafetyImplication: hazards.join('; ') || 'Standard civic attention.',
+      consistent: true,
+    },
+    overallDecision: overallStatus === 'PASS' ? 'VERIFIED' : 'NEEDS_CORRECTION',
+    failedFactors: corrections.map((c) => ({
+      factor:
+        c.field === 'category'
+          ? 'category'
+          : c.field === 'evidence'
+          ? 'image'
+          : c.field === 'location'
+          ? 'location'
+          : 'description',
+      status: 'FAIL' as const,
+      evidence: [],
+      explanation: c.issue,
+      confidence: 0.9,
+      recommendedCorrection: c.action,
+      questionNecessary: true,
+    })),
+    questions:
+      overallStatus === 'PASS'
+        ? []
+        : corrections.map((c, idx) => ({
+            id: `q-fallback-${idx}`,
+            factor:
+              c.field === 'category'
+                ? 'category'
+                : c.field === 'evidence'
+                ? 'image'
+                : c.field === 'location'
+                ? 'location'
+                : 'description',
+            question: c.action,
+            actionHint: c.action,
+            step: c.step,
+          })),
+    questionNecessary: overallStatus !== 'PASS',
+    auditHistory: [
+      {
+        timestamp: new Date().toISOString(),
+        provider: 'none',
+        model: 'deterministic-rules',
+        overallDecision: overallStatus === 'PASS' ? 'VERIFIED' : 'NEEDS_CORRECTION',
+        failedFactors: corrections.map((c) => c.field),
+        questionsAsked: overallStatus === 'PASS' ? [] : corrections.map((c) => c.action),
+        attempt: Number(rawInput?.clarificationAttempt || 0),
+      },
+    ],
     overallStatus,
     descriptionValidation: {
       valid: isDescriptionValid,
@@ -561,5 +712,25 @@ export function fallbackClassify(
     reasoning: `CivicConnect automated validation engine processed cross-modal signals: ${overallStatus}`,
     analysisMethod: 'CivicConnect Cross-Modal Municipal Validation Engine',
     detectedObjects: resolvedDomain.keywords.filter((kw) => text.includes(kw)),
+
+    // Deep 4-Dimension defaults
+    problem_detected: overallStatus === 'PASS',
+    problem_type: overallStatus === 'PASS' ? 'visible_damage' : 'unclear_evidence',
+    visible_objects: resolvedDomain.keywords.filter((kw) => text.includes(kw)),
+    location_context: 'unknown',
+    detected_damage: overallStatus === 'PASS' ? identifiedProblem : null,
+    safety_hazard: calculatedPriority === 'CRITICAL' || calculatedPriority === 'HIGH',
+    recommended_category: resolvedDomain.category,
+    recommended_department: resolvedDomain.departmentSlug,
+    problem_confidence: categoryConfidence,
+    visual_evidence_confidence: evidenceConfidence,
+    department_confidence: categoryConfidence,
+    requires_clarification: overallStatus !== 'PASS',
+    clarification_question:
+      overallStatus !== 'PASS'
+        ? 'Could you describe the specific civic defect and upload a clearer photograph?'
+        : null,
+    reasoning_summary: descriptionReason,
+    evidence_observations: [evidenceReason],
   };
 }

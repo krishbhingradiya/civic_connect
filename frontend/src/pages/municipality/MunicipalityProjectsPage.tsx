@@ -17,8 +17,10 @@ import {
   Filter,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 
 export default function MunicipalityProjectsPage() {
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'All' | 'Active' | 'Delayed' | 'Completed'>('All');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -91,7 +93,7 @@ export default function MunicipalityProjectsPage() {
         loadProjectData();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setActionLoading(false);
     }

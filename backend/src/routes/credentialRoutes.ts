@@ -9,17 +9,18 @@ import {
   getCredentialAuditLogs,
 } from '../controllers/credentialController';
 import { authenticate } from '../middleware/auth';
-import { requireAdmin } from '../middleware/roles';
+import { requireRole } from '../middleware/roles';
 
 const router = Router();
+const requireSuperAdmin = requireRole('super_admin');
 
-// All credential endpoints are restricted to Government Super Admin / Municipal Admin
-router.get('/summary', authenticate, requireAdmin, getCredentialSummary);
-router.get('/', authenticate, requireAdmin, getCredentials);
-router.post('/', authenticate, requireAdmin, createAdminCredential);
-router.put('/:id', authenticate, requireAdmin, updateAdminCredential);
-router.patch('/:id/status', authenticate, requireAdmin, toggleAdminStatus);
-router.post('/:id/reset', authenticate, requireAdmin, resetAdminCredentials);
-router.get('/audit-logs', authenticate, requireAdmin, getCredentialAuditLogs);
+// All Apex credential endpoints are restricted strictly to Government Super Admin
+router.get('/summary', authenticate, requireSuperAdmin, getCredentialSummary);
+router.get('/', authenticate, requireSuperAdmin, getCredentials);
+router.post('/', authenticate, requireSuperAdmin, createAdminCredential);
+router.put('/:id', authenticate, requireSuperAdmin, updateAdminCredential);
+router.patch('/:id/status', authenticate, requireSuperAdmin, toggleAdminStatus);
+router.post('/:id/reset', authenticate, requireSuperAdmin, resetAdminCredentials);
+router.get('/audit-logs', authenticate, requireSuperAdmin, getCredentialAuditLogs);
 
 export default router;

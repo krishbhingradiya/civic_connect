@@ -24,6 +24,11 @@ export interface IUser extends Document {
   lastLoginAt?: Date;
   createdBy?: mongoose.Types.ObjectId;
   avatar?: string;
+  address?: string;
+  city?: string;
+  pincode?: string;
+  preferredLanguage?: 'en' | 'hi' | 'gu';
+  isDemo?: boolean;
   location?: {
     type: 'Point';
     coordinates: [number, number]; // [longitude, latitude]
@@ -161,6 +166,26 @@ const userSchema = new Schema<IUser>(
       ref: 'User',
     },
     avatar: String,
+    address: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+    },
+    city: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+    },
+    pincode: {
+      type: String,
+      trim: true,
+      maxlength: 20,
+    },
+    preferredLanguage: {
+      type: String,
+      enum: ['en', 'hi', 'gu'],
+      default: 'en',
+    },
     location: {
       type: pointSchema,
       required: false,
@@ -172,6 +197,11 @@ const userSchema = new Schema<IUser>(
     isEmailVerified: {
       type: Boolean,
       default: false,
+    },
+    isDemo: {
+      type: Boolean,
+      default: false,
+      index: true,
     },
     refreshToken: {
       type: String,

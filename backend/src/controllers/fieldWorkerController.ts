@@ -6,6 +6,14 @@ import { ComplaintStatusHistory } from '../models/ComplaintStatusHistory';
 import { ComplaintAssignment } from '../models/ComplaintAssignment';
 import { storageService } from '../services/storage/storageService';
 import { createNotification, emitToRole, emitToUser } from '../services/notificationService';
+import { invalidateUserCache } from '../middleware/auth';
+import { LifecycleError } from '../services/complaintLifecycleService';
+import {
+  findComplaintOrThrow,
+  workerStartWork,
+  workerSubmitProgress,
+  workerSubmitCompletionEvidence,
+} from '../services/resolutionWorkflowService';
 
 export function mapComplaintCategory(cat?: string): string {
   switch (cat?.toLowerCase()) {
@@ -729,25 +737,42 @@ export async function getFieldWorkerDashboard(req: Request, res: Response) {
     const isSuperAdmin = req.user?.role === 'super_admin';
     const workerFilter: any = isSuperAdmin ? {} : { assignedOfficerId: workerId };
 
-    // Real metrics strictly for the logged-in field worker
-    const [assignedCount, inProgressCount, pendingReviewCount, verifiedCount, totalWorkload] = await Promise.all([
-      Complaint.countDocuments({ ...workerFilter, status: 'assigned' }),
-      Complaint.countDocuments({ ...workerFilter, status: 'in_progress' }),
-      Complaint.countDocuments({ ...workerFilter, status: { $in: ['resolution_submitted', 'verification_pending'] } }),
-      Complaint.countDocuments({ ...workerFilter, status: { $in: ['resolved', 'closed'] } }),
-      Complaint.countDocuments({ ...workerFilter, status: { $nin: ['rejected'] } }),
+    // Run status count aggregation and active complaint fetch in parallel (2 DB round-trips instead of 6)
+    const [statusCounts, activeComplaints] = await Promise.all([
+      Complaint.aggregate<{ _id: string; count: number }>([
+        { $match: workerFilter },
+        { $group: { _id: '$status', count: { $sum: 1 } } },
+      ]),
+      Complaint.find({
+        ...workerFilter,
+        status: { $in: ['assigned', 'in_progress', 'resolution_submitted', 'verification_pending'] },
+      })
+        .populate('wardId', 'wardNumber name zone')
+        .populate('departmentId', 'name code slug')
+        .populate('reportedBy', 'name email phone')
+        .sort({ priorityScore: -1, slaDeadline: 1 })
+        .lean(),
     ]);
 
-    // Active complaints assigned to this worker
-    const activeComplaints = await Complaint.find({
-      ...workerFilter,
-      status: { $in: ['assigned', 'in_progress', 'resolution_submitted', 'verification_pending'] },
-    })
-      .populate('wardId', 'wardNumber name zone')
-      .populate('departmentId', 'name code slug')
-      .populate('reportedBy', 'name email phone')
-      .sort({ priorityScore: -1, slaDeadline: 1 })
-      .lean();
+    const countByStatus = new Map<string, number>();
+    for (const row of statusCounts) {
+      countByStatus.set(row._id, row.count);
+    }
+
+    const assignedCount = countByStatus.get('assigned') || 0;
+    const inProgressCount = countByStatus.get('in_progress') || 0;
+    const pendingReviewCount =
+      (countByStatus.get('resolution_submitted') || 0) +
+      (countByStatus.get('verification_pending') || 0);
+    const verifiedCount =
+      (countByStatus.get('resolved') || 0) +
+      (countByStatus.get('closed') || 0);
+    let totalWorkload = 0;
+    for (const [statusKey, cnt] of countByStatus.entries()) {
+      if (statusKey !== 'rejected') {
+        totalWorkload += cnt;
+      }
+    }
 
     const todayVisits = activeComplaints.map((c: any) => ({
       id: c._id.toString(),
@@ -765,19 +790,19 @@ export async function getFieldWorkerDashboard(req: Request, res: Response) {
       challengeId: c.complaintNumber,
       problem: c.title,
       domain: mapComplaintCategory(c.category),
-      location: c.location?.address || 'Anand Urban Sector',
-      ward: c.wardId?.name ? `Ward ${c.wardId.wardNumber} (${c.wardId.name})` : `Ward ${c.wardId?.wardNumber || 4}`,
+      location: c.location?.address || 'Municipal Sector',
+      ward: c.wardId?.name ? `Ward ${c.wardId.wardNumber} (${c.wardId.name})` : (c.wardId?.wardNumber ? `Ward ${c.wardId.wardNumber}` : 'Unassigned Ward'),
       priority: (c.priority || 'HIGH').toUpperCase(),
-      dueDate: c.slaDeadline ? new Date(c.slaDeadline).toISOString().split('T')[0] : '2026-10-15',
-      status: c.status === 'in_progress' ? 'IN_PROGRESS' : (c.status === 'resolution_submitted' ? 'VERIFIED' : 'PENDING_VERIFICATION'),
+      dueDate: c.slaDeadline ? new Date(c.slaDeadline).toISOString().split('T')[0] : null,
+      status: c.status,
     }));
 
     // Active work orders formatted for FieldWorkerDashboardPage
     const workOrders = activeComplaints.map((c: any) => {
-      const wardNum = c.wardId?.wardNumber || 4;
-      const wardStr = c.wardId?.name ? `Ward ${wardNum} (${c.wardId.name})` : `Ward ${wardNum}`;
-      const lat = c.location?.coordinates?.[1] || 22.5601;
-      const lng = c.location?.coordinates?.[0] || 72.9285;
+      const wardNum = c.wardId?.wardNumber;
+      const wardStr = c.wardId?.name ? `Ward ${wardNum} (${c.wardId.name})` : (wardNum ? `Ward ${wardNum}` : 'Municipal Ward');
+      const lat = c.location?.coordinates?.[1];
+      const lng = c.location?.coordinates?.[0];
 
       return {
         id: c._id.toString(),
@@ -787,37 +812,44 @@ export async function getFieldWorkerDashboard(req: Request, res: Response) {
         categoryKey: c.category || 'other',
         title: c.title,
         description: c.description,
-        location: c.location?.address || 'Anand Urban Sector',
+        location: c.location?.address || 'Municipal Sector',
         ward: wardStr,
-        coordinates: { lat, lng },
+        coordinates: lat !== undefined && lng !== undefined ? { lat, lng } : null,
         priority: c.priority || 'high',
         status: c.status,
         slaState: c.slaState || 'within_sla',
-        slaDeadline: c.slaDeadline ? new Date(c.slaDeadline).toISOString() : new Date(Date.now() + 86400000).toISOString(),
-        reportedDate: c.createdAt ? new Date(c.createdAt).toLocaleDateString('en-GB') : '10/10/2026',
+        slaDeadline: c.slaDeadline ? new Date(c.slaDeadline).toISOString() : null,
+        reportedDate: c.createdAt ? new Date(c.createdAt).toLocaleDateString('en-GB') : null,
         reportedBy: c.reportedBy?.name || 'Citizen Reporter',
-        citizenPhoto: c.photos?.[0] || 'https://images.unsplash.com/photo-1515162816999-a0c47dc192f7?w=600',
+        citizenPhoto: c.photos?.[0] || null,
         resolutionEvidence: c.resolutionEvidence,
+        workStartedAt: c.workStartedAt,
+        latestProgressPercent: c.latestProgressPercent,
+        lastRejectionReason: c.lastRejectionReason,
       };
     });
+
+    const breachedCount = activeComplaints.filter(
+      (c: any) => c.slaState === 'breached' || c.slaState === 'escalated'
+    ).length;
 
     return res.json({
       success: true,
       data: {
         worker: {
           name: workerName,
-          badgeNumber: req.user?.badgeNumber || 'FW-GOV-001',
+          badgeNumber: req.user?.badgeNumber || 'N/A',
           designation: req.user?.designation || 'Field Response Officer',
-          department: req.user?.departmentId ? 'Assigned Municipal Directorate' : 'Public Works & Municipal Operations',
-          municipality: 'Anand Municipal Corporation (ULB)',
-          assignedArea: req.user?.wardId ? `Ward ${req.user.wardId}` : 'Anand City Jurisdiction',
+          department: req.user?.departmentId ? 'Assigned Municipal Directorate' : 'Municipal Operations',
+          municipality: 'Municipal Corporation',
+          assignedArea: req.user?.wardId ? `Ward ${req.user.wardId}` : 'Municipal Jurisdiction',
         },
         summary: {
           assignedIssues: totalWorkload,
           pendingVerification: assignedCount,
           inProgressIssues: inProgressCount,
           pendingReview: pendingReviewCount,
-          verifiedIssues: verifiedCount + pendingReviewCount,
+          verifiedIssues: verifiedCount,
           siteVisits: activeComplaints.length,
           projectsMonitored: 0,
         },
@@ -826,8 +858,8 @@ export async function getFieldWorkerDashboard(req: Request, res: Response) {
           pendingInspection: assignedCount,
           inProgress: inProgressCount,
           pendingReview: pendingReviewCount,
-          completedToday: verifiedCount + pendingReviewCount,
-          breachedSLA: 0,
+          completedToday: verifiedCount,
+          breachedSLA: breachedCount,
         },
         todayVisits,
         urgentAssignments,
@@ -888,16 +920,10 @@ export async function getFieldWorkerChallenges(req: Request, res: Response) {
       .lean();
 
     const challenges = dbComplaints.map((c: any) => {
-      const wardNum = c.wardId?.wardNumber || 4;
-      const wardName = c.wardId?.name ? `Ward ${wardNum} (${c.wardId.name})` : `Ward ${wardNum}`;
-      const lat = c.location?.coordinates?.[1] || 22.5601;
-      const lng = c.location?.coordinates?.[0] || 72.9285;
-
-      let fwStatus = 'PENDING_VERIFICATION';
-      if (c.status === 'in_progress') fwStatus = 'IN_PROGRESS';
-      else if (c.status === 'resolved' || c.status === 'closed') fwStatus = 'VERIFIED';
-      else if (c.status === 'resolution_submitted' || c.status === 'verification_pending') fwStatus = 'VERIFIED';
-      else if (c.status === 'reopened') fwStatus = 'REQUIRES_FOLLOWUP';
+      const wardNum = c.wardId?.wardNumber;
+      const wardName = c.wardId?.name ? `Ward ${wardNum} (${c.wardId.name})` : (wardNum ? `Ward ${wardNum}` : 'Unassigned Ward');
+      const lat = c.location?.coordinates?.[1];
+      const lng = c.location?.coordinates?.[0];
 
       return {
         id: c._id.toString(),
@@ -905,29 +931,32 @@ export async function getFieldWorkerChallenges(req: Request, res: Response) {
         title: c.title,
         description: c.description,
         category: mapComplaintCategory(c.category),
+        department: c.departmentId?.name || c.department || 'Unassigned',
         ward: wardName,
         wardNumber: wardNum,
         location: {
-          address: c.location?.address || 'Anand Urban Sector',
+          address: c.location?.address || 'Municipal Sector',
           latitude: lat,
           longitude: lng,
         },
         priority: (c.priority || 'HIGH').toUpperCase(),
-        status: fwStatus,
+        status: c.status,
         rawStatus: c.status,
-        assignedDate: c.updatedAt ? new Date(c.updatedAt).toISOString().split('T')[0] : '2026-10-10',
-        dueDate: c.slaDeadline ? new Date(c.slaDeadline).toISOString().split('T')[0] : '2026-10-15',
-        scheduledTime: '10:00 AM',
-        reportedDate: c.createdAt ? new Date(c.createdAt).toLocaleDateString('en-GB') : '10/10/2026',
+        assignedDate: c.updatedAt ? new Date(c.updatedAt).toISOString().split('T')[0] : null,
+        dueDate: c.slaDeadline ? new Date(c.slaDeadline).toISOString().split('T')[0] : null,
+        reportedDate: c.createdAt ? new Date(c.createdAt).toLocaleDateString('en-GB') : null,
         reportedBy: c.reportedBy?.name || 'Citizen Reporter',
         citizenEvidence: (c.photos || []).map((url: string, idx: number) => ({
           type: 'photo',
           url,
           caption: `Citizen uploaded evidence #${idx + 1}`,
-          timestamp: new Date(c.createdAt || Date.now()).toLocaleDateString('en-GB'),
+          timestamp: c.createdAt ? new Date(c.createdAt).toLocaleDateString('en-GB') : '',
         })),
-        citizenPhoto: c.photos?.[0] || 'https://images.unsplash.com/photo-1515162816999-a0c47dc192f7?w=600',
+        citizenPhoto: c.photos?.[0] || null,
         resolutionEvidence: c.resolutionEvidence,
+        workStartedAt: c.workStartedAt,
+        latestProgressPercent: c.latestProgressPercent,
+        lastRejectionReason: c.lastRejectionReason,
         slaState: c.slaState,
         slaDeadline: c.slaDeadline,
         isDbRecord: true,
@@ -1081,58 +1110,56 @@ export async function getFieldWorkerChallengeById(req: Request, res: Response) {
 // 4. Start Work on Field Challenge
 export async function startWorkOnFieldChallenge(req: Request, res: Response) {
   try {
-    const { id } = req.params;
-    let complaint = await Complaint.findById(id);
-    if (!complaint) {
-      complaint = await Complaint.findOne({ complaintNumber: id });
-    }
-
-    if (!complaint) {
-      return res.status(404).json({ success: false, message: 'Complaint not found' });
-    }
-
-    const isAssigned = complaint.assignedOfficerId && complaint.assignedOfficerId.equals(req.user?._id);
-    if (!isAssigned && req.user?.role !== 'super_admin' && req.user?.role !== 'municipal_admin') {
-      return res.status(403).json({ success: false, message: 'Access denied: You are not assigned to this complaint.' });
-    }
-
-    const oldStatus = complaint.status;
-    complaint.status = 'in_progress';
-    await complaint.save();
-
-    await ComplaintStatusHistory.create({
-      complaintId: complaint._id,
-      fromStatus: oldStatus,
-      toStatus: 'in_progress',
-      changedBy: req.user?._id,
-      note: `Field Worker ${req.user?.name} started remediation work on-site.`,
+    const id = String(req.params.id || '');
+    const complaint = await workerStartWork({
+      complaintId: id,
+      actor: req.user!,
+      req,
     });
-
-    await createNotification({
-      userId: complaint.reportedBy,
-      type: 'complaint_in_progress',
-      title: `Work Started: ${complaint.complaintNumber}`,
-      message: `Field Worker ${req.user?.name} has initiated work on your grievance.`,
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-    });
-
-    emitToUser(complaint.reportedBy, 'complaint:status_changed', {
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-      status: 'in_progress',
-      worker: req.user?.name,
-    });
-
-    emitToRole('municipal_admin', 'complaint:status_changed', {
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-      status: 'in_progress',
-      worker: req.user?.name,
-    });
-
     return res.json({ success: true, message: 'Work marked as in progress', data: { complaint } });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+        message: error.message,
+      });
+    }
+    return res.status(500).json({ success: false, message: error.message });
+  }
+}
+
+// 4b. Submit Intermediate Structured Progress Update
+export async function submitFieldProgress(req: Request, res: Response) {
+  try {
+    const id = String(req.params.id || '');
+    const { description, milestone, progressPercent, photos } = req.body;
+    const files = Array.isArray(req.files) ? req.files : undefined;
+
+    const { complaint, historyEntry } = await workerSubmitProgress({
+      complaintId: id,
+      actor: req.user!,
+      description: String(description || ''),
+      milestone: milestone ? String(milestone) : undefined,
+      progressPercent: progressPercent !== undefined ? Number(progressPercent) : undefined,
+      files,
+      bodyPhotos: photos,
+      req,
+    });
+
+    return res.json({
+      success: true,
+      message: 'Work progress update recorded.',
+      data: { complaint, progressEntry: historyEntry },
+    });
+  } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+        message: error.message,
+      });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 }
@@ -1140,7 +1167,7 @@ export async function startWorkOnFieldChallenge(req: Request, res: Response) {
 // 5. Submit Field Challenge Resolution Evidence
 export async function submitFieldChallengeResolution(req: Request, res: Response) {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id || '');
     const {
       description,
       completionNotes,
@@ -1152,20 +1179,6 @@ export async function submitFieldChallengeResolution(req: Request, res: Response
       location,
       capturedLocation,
     } = req.body;
-
-    let complaint = await Complaint.findById(id);
-    if (!complaint) {
-      complaint = await Complaint.findOne({ complaintNumber: id });
-    }
-
-    if (!complaint) {
-      return res.status(404).json({ success: false, message: 'Complaint not found' });
-    }
-
-    const isAssigned = complaint.assignedOfficerId && complaint.assignedOfficerId.equals(req.user?._id);
-    if (!isAssigned && req.user?.role !== 'super_admin' && req.user?.role !== 'municipal_admin') {
-      return res.status(403).json({ success: false, message: 'Access denied: You are not assigned to this complaint.' });
-    }
 
     // 1. Strict GPS validation
     let finalLocation = capturedLocation || location;
@@ -1199,128 +1212,20 @@ export async function submitFieldChallengeResolution(req: Request, res: Response
     ) {
       return res.status(400).json({
         success: false,
+        error: { code: 'LOCATION_REQUIRED', message: 'Location unavailable. Please enable device location and try again.' },
         message: 'Location unavailable. Please enable device location and try again.',
       });
     }
 
-    const resolutionPhotos: string[] = [];
-    const resolutionVideos: string[] = [];
-
-    // Helper to store base64 media buffers cleanly
-    const storeMediaItem = async (mediaItem: string, fallbackPrefix: string) => {
-      if (typeof mediaItem !== 'string' || !mediaItem.trim()) return;
-      const trimmed = mediaItem.trim();
-      if (trimmed.startsWith('data:')) {
-        const matches = trimmed.match(/^data:([A-Za-z-+/]+);base64,(.+)$/);
-        if (matches) {
-          const mimetype = matches[1];
-          const buffer = Buffer.from(matches[2], 'base64');
-          const isVid = mimetype.startsWith('video/');
-          const ext = isVid ? (mimetype.includes('webm') ? 'webm' : 'mp4') : (mimetype.includes('png') ? 'png' : 'jpg');
-          try {
-            const uploadResult = await storageService.uploadFile({
-              buffer,
-              originalname: `${fallbackPrefix}_${Date.now()}.${ext}`,
-              mimetype,
-              size: buffer.length,
-            });
-            if (isVid) resolutionVideos.push(uploadResult.url);
-            else resolutionPhotos.push(uploadResult.url);
-            return;
-          } catch (e) {
-            console.error('Base64 upload failed:', e);
-          }
-        }
-      }
-      const isVid = trimmed.endsWith('.webm') || trimmed.endsWith('.mp4') || trimmed.includes('video');
-      if (isVid) resolutionVideos.push(trimmed);
-      else resolutionPhotos.push(trimmed);
-    };
-
-    // 2. Parse photos from body
-    const rawPhotosInput = bodyPhotos || bodyResPhotos;
-    if (rawPhotosInput) {
-      const photoArray = Array.isArray(rawPhotosInput)
-        ? rawPhotosInput
-        : (() => {
-            try {
-              const p = JSON.parse(rawPhotosInput);
-              return Array.isArray(p) ? p : [rawPhotosInput];
-            } catch {
-              return [rawPhotosInput];
-            }
-          })();
-
-      for (const p of photoArray) {
-        if (p) await storeMediaItem(p, 'live_photo');
-      }
-    }
-
-    // 3. Parse videos from body
-    const rawVideosInput = bodyVideos || bodyResVideos;
-    if (rawVideosInput) {
-      const videoArray = Array.isArray(rawVideosInput)
-        ? rawVideosInput
-        : (() => {
-            try {
-              const p = JSON.parse(rawVideosInput);
-              return Array.isArray(p) ? p : [rawVideosInput];
-            } catch {
-              return [rawVideosInput];
-            }
-          })();
-
-      for (const v of videoArray) {
-        if (v) await storeMediaItem(v, 'live_video');
-      }
-    }
-
-    // 4. Handle files uploaded via multipart
-    if (req.files && Array.isArray(req.files)) {
-      for (const file of req.files) {
-        try {
-          const uploadResult = await storageService.uploadFile({
-            buffer: file.buffer,
-            originalname: file.originalname,
-            mimetype: file.mimetype,
-            size: file.size,
-          });
-          if (file.mimetype.startsWith('video/')) {
-            resolutionVideos.push(uploadResult.url);
-          } else {
-            resolutionPhotos.push(uploadResult.url);
-          }
-        } catch (e) {
-          console.error('Resolution upload error:', e);
-        }
-      }
-    }
-
-    // 5. Enforce that live evidence was actually provided
-    if (resolutionPhotos.length === 0 && resolutionVideos.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'Live geotagged photo or video evidence is required for resolution.',
-      });
-    }
-
-    const determinedEvidenceType =
-      resolutionVideos.length > 0 || reqEvidenceType === 'LIVE_VIDEO'
-        ? 'LIVE_VIDEO'
-        : 'LIVE_PHOTO';
-
-    const finalDescription =
-      description || completionNotes || 'Remediation completed on-site with live geotagged proof.';
-
-    const oldStatus = complaint.status;
-    complaint.status = 'resolution_submitted';
-    complaint.resolutionEvidence = {
-      photos: resolutionPhotos,
-      videos: resolutionVideos,
-      evidenceType: determinedEvidenceType,
-      description: finalDescription,
-      resolvedBy: req.user?._id,
-      resolvedAt: new Date(),
+    const files = Array.isArray(req.files) ? req.files : undefined;
+    const { complaint, aiVerification } = await workerSubmitCompletionEvidence({
+      complaintId: id,
+      actor: req.user!,
+      description: String(description || completionNotes || 'Remediation completed on-site with live geotagged proof.'),
+      files,
+      bodyPhotos: bodyPhotos || bodyResPhotos,
+      bodyVideos: bodyVideos || bodyResVideos,
+      evidenceType: reqEvidenceType,
       capturedLocation: {
         latitude: Number(finalLocation.latitude),
         longitude: Number(finalLocation.longitude),
@@ -1328,76 +1233,92 @@ export async function submitFieldChallengeResolution(req: Request, res: Response
         address: finalLocation.address || undefined,
         ward: finalLocation.ward || undefined,
       },
-    };
-    await complaint.save();
-
-    await ComplaintStatusHistory.create({
-      complaintId: complaint._id,
-      fromStatus: oldStatus,
-      toStatus: 'resolution_submitted',
-      changedBy: req.user?._id,
-      note: `Field Worker ${req.user?.name} submitted ${determinedEvidenceType === 'LIVE_VIDEO' ? 'live video' : 'live photo'} resolution evidence: "${finalDescription}".`,
-      evidencePhoto: resolutionPhotos[0] || resolutionVideos[0],
-    });
-
-    await createNotification({
-      userId: complaint.reportedBy,
-      type: 'resolution_submitted',
-      title: `Resolution Proof Submitted: ${complaint.complaintNumber}`,
-      message: `Field Worker ${req.user?.name} has submitted live geotagged resolution evidence for your review.`,
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-    });
-
-    emitToUser(complaint.reportedBy, 'complaint:status_changed', {
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-      status: 'resolution_submitted',
-      worker: req.user?.name,
-    });
-
-    emitToRole('municipal_admin', 'complaint:status_changed', {
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-      status: 'resolution_submitted',
-      worker: req.user?.name,
-    });
-
-    emitToRole('municipal_admin', 'complaint:resolution_submitted', {
-      complaintId: complaint._id,
-      complaintNumber: complaint.complaintNumber,
-      resolutionEvidence: complaint.resolutionEvidence,
+      req,
     });
 
     return res.json({
       success: true,
-      message: 'Resolution evidence successfully submitted to Municipal Administration.',
-      data: { complaint },
+      message: 'Resolution evidence successfully submitted to Municipal Administration for verification.',
+      data: { complaint, aiVerification },
     });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+        message: error.message,
+      });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 }
 
-// 4. POST Field Verification Submission
+// 4. POST Field Verification Submission (Hardened: enforces complaint existence, worker assignment, evidence, and never directly resolves)
 export async function submitFieldVerification(req: Request, res: Response) {
   try {
     const {
       challengeId,
+      complaintId,
       expectedLocation,
       capturedLocation,
-      visitStartTime,
-      visitEndTime,
       photos,
       videos,
       observations,
-      structuredQuestions,
       verificationResult,
       remarks,
     } = req.body;
 
-    if (!challengeId) {
-      return res.status(400).json({ success: false, message: 'Challenge ID is mandatory.' });
+    const targetId = String(complaintId || challengeId || '').trim();
+    if (!targetId) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'COMPLAINT_ID_REQUIRED', message: 'Complaint ID is mandatory.' },
+        message: 'Complaint ID is mandatory.',
+      });
+    }
+
+    const complaintDoc = await findComplaintOrThrow(targetId);
+
+    // Enforce assignment ownership
+    const isAssigned = Boolean(
+      complaintDoc.assignedOfficerId && complaintDoc.assignedOfficerId.equals(req.user!._id)
+    );
+    if (!isAssigned && req.user!.role !== 'super_admin') {
+      return res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN_TASK_ACCESS', message: 'Access denied: You are not assigned to this complaint.' },
+        message: 'Access denied: You are not assigned to this complaint.',
+      });
+    }
+
+    if (!['assigned', 'in_progress', 'reopened'].includes(complaintDoc.status)) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'INVALID_STATUS_FOR_VERIFICATION',
+          message: `Cannot submit field verification while complaint is in '${complaintDoc.status}' status.`,
+        },
+        message: `Cannot submit field verification while complaint is in '${complaintDoc.status}' status.`,
+      });
+    }
+
+    const resultStr = String(verificationResult || 'Inspection Only').trim();
+    const validResults = ['Verified', 'Completed', 'Inspection Only', 'Not Verified', 'Unable to Verify', 'Requires Follow-up'];
+    if (!validResults.includes(resultStr)) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_VERIFICATION_RESULT', message: `Unsupported verificationResult '${resultStr}'.` },
+        message: `Unsupported verificationResult '${resultStr}'.`,
+      });
+    }
+
+    // Require remarks for non-completion / follow-up outcomes
+    if (['Not Verified', 'Unable to Verify', 'Requires Follow-up', 'Inspection Only'].includes(resultStr) && (!remarks || !String(remarks).trim())) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'REMARKS_REQUIRED', message: `Detailed remarks are mandatory when marking verification as '${resultStr}'.` },
+        message: `Detailed remarks are mandatory when marking verification as '${resultStr}'.`,
+      });
     }
 
     // Calculate distance
@@ -1411,233 +1332,129 @@ export async function submitFieldVerification(req: Request, res: Response) {
       );
     }
 
-    let locationStatus: 'Matched' | 'Within Acceptable Range' | 'Outside Expected Location' = 'Matched';
-    if (distance <= 15) {
-      locationStatus = 'Matched';
-    } else if (distance <= 100) {
-      locationStatus = 'Within Acceptable Range';
-    } else {
-      locationStatus = 'Outside Expected Location';
-    }
+    const locationStatus =
+      distance <= 15 ? 'Matched' : distance <= 100 ? 'Within Acceptable Range' : 'Outside Expected Location';
 
-    // Require remarks if not verified, unable to verify or requires follow-up
-    if (['Not Verified', 'Unable to Verify', 'Requires Follow-up'].includes(verificationResult) && !remarks) {
-      return res.status(400).json({
-        success: false,
-        message: `Detailed remarks are mandatory when marking verification as '${verificationResult}'.`,
+    const files = Array.isArray(req.files) ? req.files : undefined;
+    const rawPhotoList = Array.isArray(photos)
+      ? photos.map((p: any) => (typeof p === 'string' ? p : p?.url)).filter(Boolean)
+      : photos;
+    const rawVideoList = Array.isArray(videos)
+      ? videos.map((v: any) => (typeof v === 'string' ? v : v?.url)).filter(Boolean)
+      : videos;
+
+    const noteSummary =
+      observations?.actualGroundCondition ||
+      remarks ||
+      `Site inspection (${resultStr}) — GPS: ${locationStatus} (${distance}m)`;
+
+    // Case 1: Work completed with evidence -> moves to 'resolution_submitted' (NEVER 'resolved' directly!)
+    if (resultStr === 'Verified' || resultStr === 'Completed') {
+      const { complaint: updated, aiVerification } = await workerSubmitCompletionEvidence({
+        complaintId: complaintDoc._id.toString(),
+        actor: req.user!,
+        description: String(noteSummary),
+        files,
+        bodyPhotos: rawPhotoList,
+        bodyVideos: rawVideoList,
+        capturedLocation: capturedLocation
+          ? {
+              latitude: Number(capturedLocation.latitude),
+              longitude: Number(capturedLocation.longitude),
+              accuracy: capturedLocation.accuracy ? Number(capturedLocation.accuracy) : undefined,
+              address: capturedLocation.address,
+              ward: capturedLocation.ward,
+            }
+          : undefined,
+        req,
+      });
+
+      return res.json({
+        success: true,
+        message: 'Completion evidence submitted for verification. Complaint awaits authorized approval.',
+        data: { complaint: updated, aiVerification, locationStatus, distanceMeters: distance },
       });
     }
 
-    const challenge = BASELINE_ASSIGNED_CHALLENGES.find((c) => c.id === challengeId || c.complaintNumber === challengeId);
-    const problemTitle = challenge ? challenge.title : 'Field Ground Verification';
-
-    const submission: FieldVerificationSubmission = {
-      id: `FVR-${Date.now().toString().slice(-6)}`,
-      challengeId,
-      problemTitle,
-      workerId: req.user?._id?.toString() || 'fo-pwd-101',
-      workerName: req.user?.name || 'Er. Rajesh Patel',
-      workerRole: 'Government Field Worker',
-      timestamp: new Date().toISOString(),
-      expectedLocation: expectedLocation || { latitude: 22.5601, longitude: 72.9285, address: 'Anand Municipal Area' },
-      capturedLocation: capturedLocation || {
-        latitude: 22.5601,
-        longitude: 72.9285,
-        accuracy: 5.0,
-        timestamp: new Date().toISOString(),
-      },
-      distanceMeters: distance,
-      locationStatus,
-      visitId: `VST-${Date.now().toString().slice(-5)}`,
-      visitStartTime: visitStartTime || new Date().toISOString(),
-      visitEndTime: visitEndTime || new Date().toISOString(),
-      photos: Array.isArray(photos) ? photos : [],
-      videos: Array.isArray(videos) ? videos : [],
-      observations: observations || {
-        observedProblem: '',
-        actualGroundCondition: '',
-        severity: 'Medium',
-        affectedArea: '',
-        peopleImpact: '',
-        immediateRisks: '',
-        additionalNotes: '',
-      },
-      structuredQuestions: structuredQuestions || {
-        isIssuePresent: 'Yes',
-        isLocationMatch: 'Yes',
-        isIssueActive: 'Yes',
-        isImmediateInterventionRequired: 'No',
-        conditionChange: 'Same',
-        visibleSafetyRisks: 'No',
-      },
-      verificationResult: verificationResult || 'Verified',
-      remarks: remarks || 'Site inspected and verified in accordance with municipal protocols.',
-      officialStatus: 'PENDING_ULB_REVIEW',
-    };
-
-    submittedVerifications.unshift(submission);
-
-    // Update challenge local status if matched
-    if (challenge) {
-      if (verificationResult === 'Verified') {
-        challenge.status = 'VERIFIED';
-      } else if (verificationResult === 'Requires Follow-up') {
-        challenge.status = 'REQUIRES_FOLLOWUP';
-      }
-    }
-
-    // Add to activity logs
-    BASELINE_ACTIVITY_LOGS.unshift({
-      id: `ACT-${Date.now().toString().slice(-4)}`,
-      date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-      time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
-      activity: 'Ground Site Verification',
-      challengeId,
-      location: challenge?.location?.address || expectedLocation?.address || 'Anand Site',
-      result: verificationResult,
-      reportId: submission.id,
-      status: 'Submitted to ULB',
-      type: 'VERIFICATION',
+    // Case 2: Inspection only / Not Verified / Requires Follow-up -> remains 'in_progress' (no resolution)
+    const { complaint: updated, historyEntry } = await workerSubmitProgress({
+      complaintId: complaintDoc._id.toString(),
+      actor: req.user!,
+      description: `${resultStr}: ${noteSummary}`,
+      milestone: resultStr === 'Requires Follow-up' ? 'Follow-up Required' : 'Site Inspection Recorded',
+      progressPercent: resultStr === 'Requires Follow-up' ? 40 : 25,
+      files,
+      bodyPhotos: rawPhotoList,
+      req,
     });
-
-    // 1. Update MongoDB Complaint
-    let complaintDoc: any = null;
-    if (mongoose.Types.ObjectId.isValid(challengeId)) {
-      complaintDoc = await Complaint.findById(challengeId);
-    }
-    if (!complaintDoc) {
-      complaintDoc = await Complaint.findOne({ complaintNumber: challengeId });
-    }
-    if (!complaintDoc && challenge?.complaintNumber) {
-      complaintDoc = await Complaint.findOne({ complaintNumber: challenge.complaintNumber });
-    }
-
-    const workerName = req.user?.name || 'Er. Rajesh Patel';
-    const workerId = req.user?._id;
-    const photoUrls = Array.isArray(photos)
-      ? photos.map((p: any) => (typeof p === 'string' ? p : p.url)).filter(Boolean)
-      : [];
-
-    if (complaintDoc) {
-      const oldStatus = complaintDoc.status;
-      complaintDoc.status = 'resolved';
-      complaintDoc.resolvedAt = new Date();
-      complaintDoc.resolutionEvidence = {
-        photos: photoUrls,
-        description: observations?.actualGroundCondition || remarks || 'Field remediation completed with live geotagged proof photo.',
-        resolvedBy: workerId,
-        resolvedAt: new Date(),
-        aiVerificationStatus: 'likely_resolved',
-        aiVerificationScore: 0.98,
-        aiVerificationReason: 'Live geotagged proof captured on-site and verified.',
-        capturedLocation,
-      };
-      await complaintDoc.save();
-
-      await ComplaintStatusHistory.create({
-        complaintId: complaintDoc._id,
-        fromStatus: oldStatus,
-        toStatus: 'resolved',
-        changedBy: workerId,
-        note: `Work completed by Field Worker ${workerName}. Live geotagged proof photo captured on-site (GPS Status: ${locationStatus}, Offset: ${distance}m). Observations: ${remarks || observations?.observedProblem || 'Remediation completed.'}`,
-        evidencePhoto: photoUrls[0],
-      });
-
-      // Notify citizen
-      await createNotification({
-        userId: complaintDoc.reportedBy,
-        type: 'complaint_resolved',
-        title: `Work Completed: ${complaintDoc.complaintNumber}`,
-        message: `Field worker ${workerName} has completed work on your complaint with live geotagged proof photo. Check your report update!`,
-        complaintId: complaintDoc._id,
-        complaintNumber: complaintDoc.complaintNumber,
-      });
-
-      emitToUser(complaintDoc.reportedBy, 'complaint:status_changed', {
-        complaintId: complaintDoc._id,
-        status: 'resolved',
-        resolutionEvidence: complaintDoc.resolutionEvidence,
-      });
-
-      emitToRole('municipal_admin', 'complaint:resolved', {
-        complaintNumber: complaintDoc.complaintNumber,
-        resolvedBy: workerName,
-      });
-    }
-
-    // 2. Add or update BASELINE_BEFORE_AFTER
-    const existingBA = BASELINE_BEFORE_AFTER.find(
-      (b) => b.challengeId === challengeId || (complaintDoc && b.challengeId === complaintDoc.complaintNumber)
-    );
-    const beforeUrls = complaintDoc?.photos || challenge?.citizenEvidence?.map((ce: any) => ce.url) || [];
-    if (existingBA) {
-      for (const pUrl of photoUrls) {
-        existingBA.afterPhotos.push({
-          url: pUrl,
-          caption: `Live Geotagged Proof by ${workerName}`,
-          timestamp: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
-          uploadedBy: `${workerName} (Field Worker)`,
-          type: 'After' as const,
-        });
-      }
-      existingBA.impact.observedImprovement = remarks || observations?.actualGroundCondition || 'Remediation completed successfully.';
-    } else {
-      BASELINE_BEFORE_AFTER.unshift({
-        id: `BA-${Date.now().toString().slice(-4)}`,
-        challengeId: complaintDoc?.complaintNumber || challenge?.complaintNumber || challengeId,
-        problem: challenge?.title || complaintDoc?.title || problemTitle,
-        category: challenge?.category || 'Public Works',
-        ward: challenge?.ward || 'Ward 12',
-        address: challenge?.location?.address || expectedLocation?.address || 'Anand Site',
-        beforeDate: challenge?.reportedDate || new Date().toISOString().split('T')[0],
-        beforePhotos: beforeUrls.map((u: string) => ({
-          url: u,
-          caption: 'Citizen uploaded before condition',
-          timestamp: 'Filing date',
-          uploadedBy: 'Citizen',
-          type: 'Before' as const,
-        })),
-        fieldAuditNotes: observations?.actualGroundCondition || 'Remediation completed and verified with live geotagged evidence.',
-        afterDate: new Date().toISOString().split('T')[0],
-        afterPhotos: photoUrls.map((u: string) => ({
-          url: u,
-          caption: `Live Geotagged Proof by ${workerName}`,
-          timestamp: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
-          uploadedBy: `${workerName} (Field Worker)`,
-          type: 'After' as const,
-        })),
-        impact: {
-          observedImprovement: observations?.actualGroundCondition || remarks || 'Work completed and site cleared.',
-          affectedArea: observations?.affectedArea || 'On-site corridor',
-          communityImpact: observations?.peopleImpact || 'Hazard neutralized for citizens and commuters.',
-          serviceImprovement: 'Direct field worker resolution with live GPS proof.',
-          remainingIssues: 'None',
-          additionalObservation: remarks || 'Verified on site.',
-        },
-      });
-    }
 
     return res.json({
       success: true,
-      message: 'Field verification submitted successfully. Under review by authorized municipality desk.',
-      data: {
-        verification: submission,
-        complaint: complaintDoc,
-      },
+      message: `Field inspection recorded (${resultStr}). Complaint remains in progress.`,
+      data: { complaint: updated, progressEntry: historyEntry, locationStatus, distanceMeters: distance },
     });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: { code: error.code, message: error.message },
+        message: error.message,
+      });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 }
 
-// 5. GET Before / After Records
-export async function getBeforeAfterRecords(_req: Request, res: Response) {
+// 5. GET Before / After Records (Persisted MongoDB complaints with resolution evidence)
+export async function getBeforeAfterRecords(req: Request, res: Response) {
   try {
+    const isSuperAdmin = req.user?.role === 'super_admin';
+    const filter: any = isSuperAdmin ? {} : { assignedOfficerId: req.user?._id };
+    filter['resolutionEvidence.photos.0'] = { $exists: true };
+
+    const docs = await Complaint.find(filter)
+      .populate('wardId', 'wardNumber name')
+      .populate('assignedOfficerId', 'name')
+      .sort({ updatedAt: -1 })
+      .limit(50)
+      .lean();
+
+    const records = docs.map((c: any) => ({
+      id: c._id.toString(),
+      challengeId: c.complaintNumber,
+      problem: c.title,
+      category: mapComplaintCategory(c.category),
+      ward: c.wardId?.wardNumber ? `Ward ${c.wardId.wardNumber}` : 'Municipal Ward',
+      address: c.location?.address || 'Municipal Sector',
+      status: c.status,
+      beforeDate: c.createdAt ? new Date(c.createdAt).toISOString().split('T')[0] : null,
+      beforePhotos: (c.photos || []).map((u: string) => ({
+        url: u,
+        caption: 'Citizen uploaded before condition',
+        timestamp: c.createdAt ? new Date(c.createdAt).toISOString() : '',
+        uploadedBy: 'Citizen',
+        type: 'Before',
+      })),
+      afterDate: c.resolutionEvidence?.resolvedAt
+        ? new Date(c.resolutionEvidence.resolvedAt).toISOString().split('T')[0]
+        : null,
+      afterPhotos: (c.resolutionEvidence?.photos || []).map((u: string) => ({
+        url: u,
+        caption: c.resolutionEvidence?.description || 'Completion evidence',
+        timestamp: c.resolutionEvidence?.resolvedAt
+          ? new Date(c.resolutionEvidence.resolvedAt).toISOString()
+          : '',
+        uploadedBy: c.assignedOfficerId?.name || req.user?.name || 'Field Worker',
+        type: 'After',
+      })),
+      impact: {
+        observedImprovement: c.resolutionEvidence?.description || 'Remediation evidence submitted.',
+      },
+    }));
+
     return res.json({
       success: true,
-      data: {
-        records: BASELINE_BEFORE_AFTER,
-      },
+      data: { records },
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
@@ -1854,178 +1671,122 @@ export async function getFieldWorkerMapData(_req: Request, res: Response) {
   }
 }
 
-// 11. GET Reports
-export async function getFieldWorkerReports(_req: Request, res: Response) {
+// 11. GET Reports (Persisted MongoDB tasks & completion records for authenticated worker)
+export async function getFieldWorkerReports(req: Request, res: Response) {
   try {
-    const reportsList = [
-      {
-        reportId: 'FVR-2026-001',
-        reportType: 'Field Verification Report',
-        challengeOrProject: 'CH-2026-089 (Drainage Overflow)',
-        visitDate: '24 Sep 2026',
-        submittedDate: '24 Sep 2026, 02:45 PM',
-        status: 'Submitted to ULB',
-        category: 'Verification Reports',
-        verificationResult: 'Verified',
-        workerName: 'Er. Rajesh Patel',
-        municipality: 'Anand Municipal Corporation (ULB)',
-        department: 'Public Works & Stormwater Drainage',
-      },
-      {
-        reportId: 'FVR-2026-002',
-        reportType: 'Emergency Pipeline Verification Report',
-        challengeOrProject: 'CH-2026-042 (Potable Pipe Leak)',
-        visitDate: '23 Sep 2026',
-        submittedDate: '23 Sep 2026, 11:35 AM',
-        status: 'Closed / Remediated',
-        category: 'Verification Reports',
-        verificationResult: 'Verified',
-        workerName: 'Er. Rajesh Patel',
-        municipality: 'Anand Municipal Corporation (ULB)',
-        department: 'Water Works & Pipeline Division',
-      },
-      {
-        reportId: 'PMR-2026-005',
-        reportType: 'Project Milestone Monitoring Report',
-        challengeOrProject: 'PRJ-2026-021 (IoT Flood Gauge)',
-        visitDate: '22 Sep 2026',
-        submittedDate: '22 Sep 2026, 04:00 PM',
-        status: 'Approved',
-        category: 'Field Reports',
-        verificationResult: 'Satisfactory (75%)',
-        workerName: 'Er. Rajesh Patel',
-        municipality: 'Anand Municipal Corporation (ULB)',
-        department: 'Smart City & Engineering Innovation',
-      },
-      {
-        reportId: 'CMP-2026-001',
-        reportType: 'Completion Verification Report',
-        challengeOrProject: 'PRJ-2026-008 (Smart Waste Sensor Grid)',
-        visitDate: '21 Sep 2026',
-        submittedDate: '21 Sep 2026, 05:20 PM',
-        status: 'Under ULB Review',
-        category: 'Completion Reports',
-        verificationResult: 'Recommended for Handover',
-        workerName: 'Er. Rajesh Patel',
-        municipality: 'Anand Municipal Corporation (ULB)',
-        department: 'Solid Waste Management',
-      }
-    ];
+    const isSuperAdmin = req.user?.role === 'super_admin';
+    const filter: any = isSuperAdmin ? {} : { assignedOfficerId: req.user?._id };
+    filter.status = { $in: ['resolution_submitted', 'verification_pending', 'resolved', 'closed', 'reopened'] };
+
+    const docs = await Complaint.find(filter)
+      .populate('departmentId', 'name')
+      .sort({ updatedAt: -1 })
+      .limit(50)
+      .lean();
+
+    const reportsList = docs.map((c: any) => ({
+      reportId: c._id.toString(),
+      complaintNumber: c.complaintNumber,
+      reportType: 'Completion & Verification Report',
+      challengeOrProject: `${c.complaintNumber} (${c.title})`,
+      visitDate: c.resolutionEvidence?.resolvedAt
+        ? new Date(c.resolutionEvidence.resolvedAt).toLocaleDateString('en-GB')
+        : new Date(c.updatedAt).toLocaleDateString('en-GB'),
+      submittedDate: c.resolutionEvidence?.resolvedAt
+        ? new Date(c.resolutionEvidence.resolvedAt).toLocaleString('en-GB')
+        : new Date(c.updatedAt).toLocaleString('en-GB'),
+      status: c.status,
+      category: mapComplaintCategory(c.category),
+      verificationResult: c.status === 'resolved' ? 'Approved' : c.status === 'reopened' ? 'Rework Required' : 'Pending Review',
+      workerName: req.user?.name || 'Field Worker',
+      department: c.departmentId?.name || c.department || 'Municipal Operations',
+    }));
 
     return res.json({
       success: true,
-      data: {
-        reports: reportsList,
-      },
+      data: { reports: reportsList },
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
 }
 
-// 12. GET Report by ID
+// 12. GET Report by ID (Persisted MongoDB Complaint)
 export async function getFieldWorkerReportById(req: Request, res: Response) {
   try {
-    const { id } = req.params;
-    const verification = submittedVerifications.find((v) => v.id === id);
-
-    if (verification) {
-      return res.json({
-        success: true,
-        data: { report: verification },
-      });
+    const id = String(req.params.id || '');
+    const complaint = await findComplaintOrThrow(id);
+    if (
+      req.user?.role !== 'super_admin' &&
+      (!complaint.assignedOfficerId || !complaint.assignedOfficerId.equals(req.user?._id))
+    ) {
+      return res.status(403).json({ success: false, message: 'Access denied: You are not assigned to this complaint.' });
     }
-
-    // Fallback baseline report
-    const fallbackReport = {
-      id: id || 'FVR-2026-001',
-      challengeId: 'CH-2026-089',
-      problemTitle: 'Severe Stormwater Drain Clogging & Road Overflow',
-      workerId: 'fo-pwd-101',
-      workerName: 'Er. Rajesh Patel',
-      workerRole: 'Government Field Worker',
-      department: 'Public Works & Drainage Inspection Squad',
-      municipality: 'Anand Municipal Corporation (ULB)',
-      timestamp: '2026-09-24T14:30:00.000Z',
-      expectedLocation: { latitude: 22.5601, longitude: 72.9285, address: 'Main Market Road, Ward 12, Anand' },
-      capturedLocation: { latitude: 22.5603, longitude: 72.9287, accuracy: 6.2, timestamp: '2026-09-24T14:28:10.000Z' },
-      distanceMeters: 31,
-      locationStatus: 'Within Acceptable Range',
-      visitId: 'VST-2026-042',
-      visitStartTime: '2026-09-24T14:15:00.000Z',
-      visitEndTime: '2026-09-24T14:45:00.000Z',
-      photos: [
-        {
-          id: 'p-1',
-          url: 'https://images.unsplash.com/photo-1541888946425-d0fbb186156f?w=600&auto=format&fit=crop&q=80',
-          category: 'Problem Area',
-          caption: 'Drain blockage due to accumulated silt and plastic debris',
-          timestamp: '2026-09-24 14:32',
-        }
-      ],
-      observations: {
-        observedProblem: 'Stormwater drain inlet blocked with silt',
-        actualGroundCondition: 'Water logged up to 15cm on carriageway',
-        severity: 'High',
-        affectedArea: 'Main Market Road, Ward 12',
-        peopleImpact: 'Impacting 40+ commercial shops and pedestrian movement',
-        immediateRisks: 'Slip hazard and vehicle skidding risk near intersection',
-        additionalNotes: 'Requires municipal desilting suction truck and culvert clearing squad.',
-      },
-      structuredQuestions: {
-        isIssuePresent: 'Yes',
-        isLocationMatch: 'Yes',
-        isIssueActive: 'Yes',
-        isImmediateInterventionRequired: 'Yes',
-        conditionChange: 'Worsened',
-        visibleSafetyRisks: 'Yes',
-      },
-      verificationResult: 'Verified',
-      remarks: 'Field verification confirmed. Ground condition matches citizen complaint.',
-      officialStatus: 'PENDING_ULB_REVIEW',
-    };
-
     return res.json({
       success: true,
-      data: { report: fallbackReport },
+      data: { report: complaint },
     });
   } catch (error: any) {
+    if (error instanceof LifecycleError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 }
 
-// 13. GET Activity History
-export async function getFieldWorkerActivity(_req: Request, res: Response) {
+// 13. GET Activity History (Persisted ComplaintStatusHistory for authenticated worker)
+export async function getFieldWorkerActivity(req: Request, res: Response) {
   try {
+    const isSuperAdmin = req.user?.role === 'super_admin';
+    const query: any = isSuperAdmin ? {} : { changedBy: req.user?._id };
+    const history = await ComplaintStatusHistory.find(query)
+      .populate('complaintId', 'complaintNumber title location')
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+
+    const activities = history.map((h: any) => ({
+      id: h._id.toString(),
+      date: new Date(h.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      time: new Date(h.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+      activity: h.milestone || `Status → ${h.toStatus}`,
+      challengeId: h.complaintId?.complaintNumber || h.complaintId?._id?.toString() || '',
+      location: h.complaintId?.location?.address || 'Municipal Sector',
+      result: h.toStatus,
+      note: h.note,
+      progressPercent: h.progressPercent,
+      status: h.toStatus,
+      type: 'STATUS_HISTORY',
+    }));
+
     return res.json({
       success: true,
-      data: {
-        activities: BASELINE_ACTIVITY_LOGS,
-      },
+      data: { activities },
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
 }
 
-// 14. GET Profile
+// 14. GET Profile (Authenticated worker's actual MongoDB profile & live count)
 export async function getFieldWorkerProfile(req: Request, res: Response) {
   try {
+    const activeAssignments = await Complaint.countDocuments({
+      assignedOfficerId: req.user?._id,
+      status: { $in: ['assigned', 'in_progress', 'reopened', 'resolution_submitted', 'verification_pending'] },
+    });
+    const userDoc: any = await User.findById(req.user?._id).populate('departmentId', 'name code').lean();
+
     const profile = {
-      name: req.user?.name || 'Er. Rajesh Patel',
-      designation: req.user?.designation || 'Senior Field Inspection Officer',
-      badgeNumber: req.user?.badgeNumber || 'GOV-FO-PWD-101',
-      employeeId: 'EMP-ANAND-2018-094',
-      department: 'Public Works & Municipal Engineering (Roads & Bridges)',
-      municipality: 'Anand Municipal Corporation (ULB)',
-      officialEmail: req.user?.email || 'officer.rajesh@civicconnect.gov.in',
-      officialContact: req.user?.phone || '+91 98351 04921',
-      assignedArea: 'Ward 1 to 14 (Anand City Jurisdiction)',
-      supervisor: 'Shri Jayeshbhai Trivedi (Chief Municipal Officer)',
-      activeAssignments: BASELINE_ASSIGNED_CHALLENGES.length,
-      joinedYear: '2018',
-      dutyShift: 'Day Shift (08:00 AM – 05:00 PM)',
-      gpsSyncStatus: 'Connected (High Accuracy Geolocation Active)',
+      name: userDoc?.name || req.user?.name || 'Field Worker',
+      designation: userDoc?.designation || 'Field Officer',
+      badgeNumber: userDoc?.badgeNumber || 'N/A',
+      department: userDoc?.departmentId?.name || 'Unassigned Department',
+      municipality: 'Municipal Corporation',
+      officialEmail: userDoc?.email || req.user?.email || '',
+      officialContact: userDoc?.phone || req.user?.phone || '',
+      assignedArea: userDoc?.wardId ? `Ward ${userDoc.wardId}` : 'Municipal Jurisdiction',
+      activeAssignments,
     };
 
     return res.json({
@@ -2044,6 +1805,7 @@ export async function updateFieldWorkerProfile(req: Request, res: Response) {
 
     if (officialContact && req.user?._id) {
       await User.findByIdAndUpdate(req.user._id, { phone: officialContact });
+      invalidateUserCache(req.user._id.toString());
     }
 
     return res.json({

@@ -20,6 +20,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { apiClient, getErrorMessage } from '../../api/client';
+import { useToast } from '../../context/ToastContext';
 import StatusBadge from '../../components/common/StatusBadge';
 import PriorityBadge from '../../components/common/PriorityBadge';
 import SLAIndicator from '../../components/common/SLAIndicator';
@@ -30,6 +31,7 @@ import { Complaint, ComplaintStatus, User as UserType } from '../../types';
 export default function IssueDetailAdminPage() {
   const { id } = useParams<{ id: string }>();
   const { t } = useTranslation();
+  const toast = useToast();
   const navigate = useNavigate();
 
   const [complaint, setComplaint] = useState<Complaint | null>(null);
@@ -95,11 +97,11 @@ export default function IssueDetailAdminPage() {
         instructions: 'Assigned via Municipal Operations Desk',
       });
       if (res.data.success) {
-        alert('Officer dispatched successfully!');
+        toast.success('Officer dispatched successfully!');
         loadCaseFile();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setAssigning(false);
     }
@@ -118,10 +120,11 @@ export default function IssueDetailAdminPage() {
       if (res.data.success) {
         setNewStatus('');
         setStatusNote('');
+        toast.success('Complaint status updated.');
         loadCaseFile();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setUpdatingStatus(false);
     }
@@ -140,10 +143,11 @@ export default function IssueDetailAdminPage() {
       if (res.data.success) {
         setAdminComment('');
         setIsInternal(false);
+        toast.success('Comment posted.');
         loadCaseFile();
       }
     } catch (err: any) {
-      alert(getErrorMessage(err));
+      toast.error(getErrorMessage(err));
     } finally {
       setSubmittingComment(false);
     }

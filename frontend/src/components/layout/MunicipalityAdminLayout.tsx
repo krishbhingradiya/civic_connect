@@ -50,8 +50,14 @@ export default function MunicipalityAdminLayout() {
     return location.pathname === to || (to !== '/municipality-admin/dashboard' && location.pathname.startsWith(to));
   };
 
-  const adminName = user?.name || 'Shri Jayeshbhai Trivedi';
-  const adminRole = 'Chief Officer & Administrative Head';
+  const adminName = user?.name || 'Municipality Administrator';
+  const adminInitials = adminName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((n) => n[0]?.toUpperCase() || '')
+    .join('') || 'MA';
+  const adminRole = user?.designation || 'Chief Officer & Administrative Head';
   const municipality = 'Anand Municipality (ULB)';
   const stateJurisdiction = 'Gujarat • Ward 1 to 14';
 
@@ -109,7 +115,7 @@ export default function MunicipalityAdminLayout() {
             <div className="mx-2.5 my-2.5 p-3 rounded-xl bg-gradient-to-br from-[#1b4374] to-[#13355d] border border-[#2b5d99]/80 shadow-md flex items-start gap-3 shrink-0">
               <div className="relative shrink-0 mt-0.5">
                 <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#275996] to-[#102d54] ring-2 ring-amber-400/90 shadow-sm flex items-center justify-center text-white font-bold text-xs">
-                  JT
+                  {adminInitials}
                 </div>
                 <div className="absolute -bottom-1 -right-1 bg-emerald-500 rounded-full p-0.5 border border-[#133054]" title="Verified Municipal Administrator">
                   <Check size={9} className="text-white stroke-[3]" />
@@ -256,6 +262,12 @@ export default function MunicipalityAdminLayout() {
                   <ShieldCheck size={14} className="text-amber-700" />
                   <span>ROLE: MUNICIPALITY ADMIN</span>
                 </div>
+
+                {user?.isDemo && (
+                  <div className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-400 font-extrabold text-[10px] tracking-wider uppercase">
+                    DEMO ACCOUNT
+                  </div>
+                )}
 
                 {/* Notifications Dropdown */}
                 <NotificationDropdown />

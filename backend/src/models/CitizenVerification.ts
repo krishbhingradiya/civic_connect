@@ -1,5 +1,13 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
+export interface ICitizenVerificationAttempt {
+  isVerified: boolean;
+  rating?: number;
+  feedback?: string;
+  photo?: string;
+  createdAt: Date;
+}
+
 export interface ICitizenVerification extends Document {
   _id: mongoose.Types.ObjectId;
   complaintId: mongoose.Types.ObjectId;
@@ -8,6 +16,8 @@ export interface ICitizenVerification extends Document {
   rating?: number; // 1 to 5
   feedback?: string;
   photo?: string;
+  attemptNumber?: number;
+  attempts?: ICitizenVerificationAttempt[];
   createdAt: Date;
 }
 
@@ -35,13 +45,26 @@ const citizenVerificationSchema = new Schema<ICitizenVerification>(
     },
     feedback: String,
     photo: String,
+    attemptNumber: {
+      type: Number,
+      default: 1,
+    },
+    attempts: [
+      {
+        isVerified: Boolean,
+        rating: Number,
+        feedback: String,
+        photo: String,
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
   },
   {
     timestamps: true,
   }
 );
 
-citizenVerificationSchema.index({ complaintId: 1, citizenId: 1 }, { unique: true });
+citizenVerificationSchema.index({ complaintId: 1, citizenId: 1, createdAt: -1 });
 
 export const CitizenVerification = mongoose.model<ICitizenVerification>(
   'CitizenVerification',

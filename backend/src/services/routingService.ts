@@ -9,7 +9,7 @@ import { emitToDepartment, emitToRole, emitToUser } from '../config/socket';
 import { env } from '../config/env';
 import { ComplaintCategory } from '../types';
 
-export const AI_CONFIDENCE_THRESHOLD = parseFloat(process.env.AI_CONFIDENCE_THRESHOLD || '0.70');
+export const AI_CONFIDENCE_THRESHOLD = env.AI_CONFIDENCE_THRESHOLD;
 
 export interface DepartmentClassificationResult {
   departmentCode: DepartmentCode;

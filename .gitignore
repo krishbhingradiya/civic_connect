@@ -22,10 +22,33 @@ venv/
 env/
 ENV/
 
-# Environment variables & Secrets
+# Environment variables & Secrets (never commit real environment files)
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
+!**/.env.example
+
+# Private Keys, Certificates & Cloud Service Credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.jks
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccountKey.json
+
+# Database Dumps, Backups & Local Databases
+dump/
+backups/
+*.archive
+*.bson
+*.gz
+*.sqlite
+*.db
 
 # Logs & Debugging
 npm-debug.log*
@@ -40,6 +63,8 @@ pnpm-debug.log*
 Thumbs.db
 .vscode/
 .idea/
+*.swp
+*.swo
 
 # Testing & Coverage
 coverage/
@@ -53,4 +78,3 @@ backend/uploads/documents/*
 !backend/uploads/documents/.gitkeep
 uploads/*
 !uploads/.gitkeep
-
